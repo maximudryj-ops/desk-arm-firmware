@@ -82,8 +82,8 @@ stops.
    ESP-NOW only accepts packets from addresses listed there.
 4. Add both devices in Home Assistant (Settings > Devices > ESPHome; they are
    usually discovered automatically). Put the arm's entities on a dashboard.
-5. Leave the sticks untouched while the controller powers up: their resting
-   position is read once at boot and used as center.
+5. If a stick drifts at rest, adjust `center` in the `joystick_position`
+   filter (the sensors in Home Assistant should read 0 % when untouched).
 
 Both boards must join the **same Wi-Fi network**: ESP-NOW has to use the
 channel the router picked, and being on the same network takes care of that.
@@ -93,14 +93,15 @@ channel the router picked, and being on the same network takes care of that.
 Arm (unchanged): PCA9685 on SDA 21 / SCL 22, servos on channels 0-5
 (base, shoulder, elbow, wrist pitch, wrist roll, claw). See `../src/config.h`.
 
-Controller (pins set in the `substitutions:` at the top of
-`handheld-controller.yaml`):
+Controller: `handheld-controller.yaml` is the existing "handheld-controller"
+device's config with the arm link added, so its joystick sensors still show in
+Home Assistant.
 
 | Part | Pin |
 | --- | --- |
-| Left stick X / Y | GPIO34 / GPIO35 |
-| Right stick X / Y | GPIO32 / GPIO33 |
-| Wake / Home / Rest button | GPIO25 / GPIO26 / GPIO27, other leg to GND |
+| Left stick X / Y | GPIO32 / GPIO33 |
+| Right stick X / Y | GPIO34 / GPIO35 |
+| Wake / Home / Rest button | GPIO25 / GPIO26 / GPIO27 (placeholders: set `wake_pin` etc. at the top of the file to your wiring), other leg to GND |
 | Stick modules | +5V pin to **3V3** (not 5 V), GND to GND |
 
 Only GPIO32-39 work for the sticks while Wi-Fi is on (the ESP32's second ADC
@@ -110,9 +111,9 @@ is used by Wi-Fi).
 
 | I want to... | Edit |
 | --- | --- |
-| Reverse a stick direction | `left_x_sign` etc. in `handheld-controller.yaml` (or the `PAD_*_SIGN` values in `components/desk_arm/desk_arm.h`) |
-| Change the dead zone | `deadzone` in `handheld-controller.yaml` |
-| Use other controller pins | the pin substitutions in `handheld-controller.yaml` |
+| Reverse a stick direction | add or remove `multiply: -1` on that sensor in `handheld-controller.yaml` (or flip the `PAD_*_SIGN` values in `components/desk_arm/desk_arm.h`) |
+| Change the dead zone or stick calibration | `deadzone`, `minimum`, `center`, `maximum` in the `joystick_position` filter in `handheld-controller.yaml` |
+| Use other controller pins | the sensor `pin:` lines and the button pin substitutions in `handheld-controller.yaml` |
 | Change straight-line stick speed | `PAD_LINEAR_SPEED` in `components/desk_arm/desk_arm.h` |
 | Change turret/claw stick speed | that joint's `vel`/`acc` in `../src/config.cpp`, then run `sync-core.sh` |
 | Change which stick does what | `service_controller_()` in `components/desk_arm/desk_arm.cpp` |
@@ -142,7 +143,7 @@ The controller sends 8 bytes to the arm every 50 ms:
 | --- | --- |
 | 0, 1 | `'D'`, `'A'` |
 | 2 | version, 1 |
-| 3-6 | left X, left Y, right X, right Y: signed, -100..100, right/up positive, dead zone applied |
+| 3-6 | left X, left Y, right X, right Y: the controller's joystick sensors (%), signed, -100..100, right/up positive |
 | 7 | buttons: bit 0 wake, bit 1 home, bit 2 rest (1 = held) |
 
 The arm acts on a button when it goes down, not while it is held.
