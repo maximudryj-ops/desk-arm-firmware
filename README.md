@@ -2,8 +2,8 @@
 
 Firmware core for the 6-servo desk arm: per-joint calibration saved to flash,
 soft limits, speed- and acceleration-limited moves, staggered power-up,
-e-stop, and a serial command interface. Kinematics comes next, after the real
-servos are calibrated.
+e-stop, a serial command interface, and kinematics (`goto x y z`). The
+kinematics are only as accurate as the calibration and the arm measurements.
 
 ## Wiring
 
@@ -122,6 +122,8 @@ wrist pitch tip the arm toward +X. The gripper is positive = open.
 | `grip width mm` | set the jaw gap at the tips (1-62 mm) |
 | `grip hold mm` | close slowly on an object that wide, aiming 2 mm tighter for a light squeeze |
 | `grip` | gripper angle and jaw gap |
+| `where` | position of the middle of the jaws (mm) and the claw pitch |
+| `goto x y z [pitch]` | move the jaws there; leave out pitch to get the closest one that fits |
 | `status`, `cal` | current state, calibration table |
 | `jogus J us` | raw pulse, ignores soft limits (calibration only) |
 | `cal zero J`, `cal span J deg`, `cal flip J` | calibrate |
@@ -153,6 +155,38 @@ CAD changes.
 - With the horn off, find the closed position with `jogus grip us`, fit finger
   A with the jaws 1 mm apart, then `cal zero grip`. Open to the CAD stop and
   `cal span grip 35`.
+
+## Kinematics
+
+`src/kinematics.cpp` turns joint angles into the position of the middle of
+the jaws (forward) and back (inverse). Coordinates are in mm from the desk
+directly under the yaw axis: +Z up, +X where the arm leans at positive
+shoulder angles with yaw 0. Pitch is the claw's angle above horizontal: 0 =
+level, pointing away from the base, -90 = straight down.
+
+- `where` prints the current position and pitch. The simulator shows the same
+  numbers above the 3D view.
+- `goto x y z pitch` moves yaw, shoulder, elbow and wrist pitch together so the
+  jaws end up there. Wrist roll and the gripper stay where they are. Without a
+  pitch it keeps the current claw angle if it can, otherwise it uses the
+  closest angle that fits.
+- It only picks angles inside each joint's soft limits, and says whether a
+  point is out of reach or only needs a joint past its limits.
+- The jaws move in a curve, not a straight line: each joint simply turns to
+  its new angle.
+- Geometry is the `ARM_*` numbers in `src/config.h`, the same as the `G`
+  table in `sim/viewer.html`. The wrist-to-roll-horn distance
+  (`ARM_ROLL_FACE`, 45 mm) is still an estimate: measure it, or `goto` lands
+  off by the error.
+
+With the default ±45° limits on shoulder, elbow and wrist pitch, the jaws can
+only reach a narrow band: about 375-425 mm above the desk close to the base,
+down to about 125 mm at 300 mm out, and nothing past about 330 mm. The claw
+can't point lower than 45° down, and the desk itself is out of reach. `goto` works
+anywhere once the limits are widened with `limit J min max`, after checking
+in CAD that the parts don't hit.
+
+Tests: `g++ -std=gnu++17 -O2 -Wall -I src test/kinematics_test.cpp src/kinematics.cpp -o kin_test && ./kin_test`
 
 ## Still unverified
 
