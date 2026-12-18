@@ -1,0 +1,204 @@
+# Desk arm: ESP32 + PCA9685 + 6 servos, as an ESPHome device.
+# Full guide: esphome/README.md
+#
+# Flash it with ESPHome Device Builder (or `esphome run desk-arm.yaml`).
+# Before the first flash: copy secrets.example.yaml to secrets.yaml, and put
+# the handheld controller's MAC address in controller_mac below.
+
+substitutions:
+  name: desk-arm
+  friendly_name: Desk Arm
+  # The handheld controller's Wi-Fi MAC address. Its log prints it at boot
+  # (look for "MAC Address"), or find it in Home Assistant under the
+  # controller's device info.
+  controller_mac: "00:00:00:00:00:00"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    # After everything is restored: apply the saved Controller mode switch.
+    priority: -100
+    then:
+      - lambda: id(arm).set_controller_mode(id(controller_mode).state);
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+# The arm code, wrapped as a local ESPHome component (components/desk_arm).
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [desk_arm]
+
+desk_arm:
+  id: arm
+
+logger:
+
+api:
+  encryption:
+    key: !secret arm_api_key
+
+ota:
+  - platform: esphome
+    password: !secret arm_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Keep the radio awake: power saving adds delay to controller packets.
+  power_save_mode: none
+  ap:
+    ssid: "Desk Arm Fallback"
+
+captive_portal:
+
+# Handheld controller link. ESP-NOW rides on Wi-Fi, so the controller has to
+# be on the same Wi-Fi network (same channel) as the arm.
+espnow:
+  peers:
+    - ${controller_mac}
+  on_receive:
+    - lambda: id(arm).on_controller_packet(data, size);
+
+# ---------------------------------------------------------------------------
+# Home Assistant entities
+# ---------------------------------------------------------------------------
+switch:
+  # On: the handheld controller drives the arm and Home Assistant's buttons
+  # and sliders are ignored. Off: Home Assistant drives it and the
+  # controller is ignored. Stop works either way.
+  - platform: template
+    name: "Controller mode"
+    id: controller_mode
+    icon: mdi:controller
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - lambda: id(arm).set_controller_mode(true);
+    turn_off_action:
+      - lambda: id(arm).set_controller_mode(false);
+
+button:
+  - platform: template
+    name: "Wake"
+    icon: mdi:power
+    on_press:
+      - lambda: id(arm).ha_wake();
+  - platform: template
+    name: "Home"
+    icon: mdi:home
+    on_press:
+      - lambda: id(arm).ha_home();
+  - platform: template
+    name: "Rest"
+    icon: mdi:sleep
+    on_press:
+      - lambda: id(arm).ha_rest();
+  - platform: template
+    name: "Stop"
+    icon: mdi:stop
+    on_press:
+      - lambda: id(arm).stop();
+
+# One slider per joint. The ranges match the soft limits in
+# components/desk_arm/config.cpp; the arm clamps to its limits anyway.
+number:
+  - platform: template
+    name: "Base"
+    icon: mdi:rotate-360
+    unit_of_measurement: "°"
+    min_value: -90
+    max_value: 90
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(0);
+    set_action:
+      - lambda: id(arm).ha_move(0, x);
+  - platform: template
+    name: "Shoulder"
+    unit_of_measurement: "°"
+    min_value: -45
+    max_value: 45
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(1);
+    set_action:
+      - lambda: id(arm).ha_move(1, x);
+  - platform: template
+    name: "Elbow"
+    unit_of_measurement: "°"
+    min_value: -45
+    max_value: 45
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(2);
+    set_action:
+      - lambda: id(arm).ha_move(2, x);
+  - platform: template
+    name: "Wrist pitch"
+    unit_of_measurement: "°"
+    min_value: -45
+    max_value: 45
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(3);
+    set_action:
+      - lambda: id(arm).ha_move(3, x);
+  - platform: template
+    name: "Wrist roll"
+    unit_of_measurement: "°"
+    min_value: -90
+    max_value: 90
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(4);
+    set_action:
+      - lambda: id(arm).ha_move(4, x);
+  - platform: template
+    name: "Claw"
+    icon: mdi:hand-back-left
+    unit_of_measurement: "°"
+    # 0 = closed (1 mm gap), 35 = fully open. Closing is always slow.
+    min_value: 0
+    max_value: 35
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(5);
+    set_action:
+      - lambda: id(arm).ha_move(5, x);
+  - platform: template
+    name: "Speed"
+    icon: mdi:speedometer
+    unit_of_measurement: "%"
+    min_value: 5
+    max_value: 100
+    step: 5
+    mode: slider
+    update_interval: 5s
+    lambda: return id(arm).speed_pct();
+    set_action:
+      - lambda: id(arm).ha_speed(x);
+
+text_sensor:
+  - platform: template
+    name: "State"
+    icon: mdi:robot-industrial
+    update_interval: 1s
+    lambda: return id(arm).state_text();
+
+binary_sensor:
+  - platform: template
+    name: "Controller connected"
+    device_class: connectivity
+    lambda: return id(arm).controller_connected();

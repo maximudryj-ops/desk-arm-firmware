@@ -44,3 +44,35 @@ jobs:
       - uses: actions/checkout@v4
       - name: Kinematics tests
         run: g++ -std=gnu++17 -O2 -Wall -I src test/kinematics_test.cpp src/kinematics.cpp -o kin_test && ./kin_test
+
+  esphome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The ESPHome component's copy of the arm code matches src/
+        run: |
+          for f in arm.h arm.cpp config.h config.cpp kinematics.h kinematics.cpp storage.h storage.cpp; do
+            diff -u src/$f esphome/components/desk_arm/$f || { echo "Run esphome/sync-core.sh"; exit 1; }
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            esphome/.esphome
+          key: esphome-${{ hashFiles('esphome/*.yaml', 'esphome/components/**') }}
+          restore-keys: esphome-
+      - run: pip install esphome
+      - name: Dummy secrets for the build
+        working-directory: esphome
+        run: |
+          sed 's#"base64-key-from-esphome.io/components/api"#"MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="#' \
+            secrets.example.yaml > secrets.yaml
+      - name: Build the arm
+        working-directory: esphome
+        run: esphome compile desk-arm.yaml
+      - name: Build the controller
+        working-directory: esphome
+        run: esphome compile handheld-controller.yaml
