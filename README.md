@@ -60,6 +60,17 @@ How it works:
 - Warnings: arm below the desk, pitch joints beyond the ±45° CAD check, servo
   at its end stop, and how far each servo jumps when it is powered.
 
+- A 30 mm block sits on one of two stands. Close the jaws around it
+  (`grip hold 30`) to pick it up; open them to drop it. The stands are where
+  the claw can reach with the default ±45° limits; the desk itself is out of
+  reach. The block is simulator-only: the firmware doesn't know about it.
+- **Routine**: "save pose" adds the arm's current pose as a step, "play" runs
+  the steps in order (each waits for `DONE`), and a step can be any command.
+  "load demo" fills in a pick-and-place routine. Steps are kept in the
+  browser.
+- The red line traces where the claw has been ("tip trail"). The sliders
+  follow the arm while you aren't dragging them.
+
 Not modelled: gravity (a limp joint stays put), torque, stall current, I2C
 timing, and collisions between the arm's own parts. The gripper tip length
 (about 470 mm from the desk) is an estimate.

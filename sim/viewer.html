@@ -43,6 +43,17 @@
   #cmdf { display:flex; gap:6px; margin-top:8px; }
   #cmd { flex:1; font:12px ui-monospace, Consolas, monospace; padding:5px 8px; border:1px solid var(--line); border-radius:6px; }
   .small { font-size:12px; color:var(--muted); }
+  #routine h2 { font-size:13px; margin:0 6px 0 0; }
+  #routine .row button { padding:4px 8px; }
+  #steps { margin:8px 0 0; padding:0; list-style:none; max-height:132px; overflow:auto; counter-reset:step; }
+  #steps li { display:flex; align-items:center; gap:6px; padding:2px 6px; border-radius:5px; cursor:pointer;
+              font:12px ui-monospace, Consolas, monospace; counter-increment:step; }
+  #steps li::before { content:counter(step); color:var(--muted); width:16px; text-align:right; }
+  #steps li:hover { background:#f1f3f5; }
+  #steps li.now { background:#dbeafe; }
+  #steps li span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #steps li button { padding:0 6px; font-size:11px; line-height:16px; }
+  #steps:empty::after { content:'No steps yet. Pose the arm and press "save pose".'; color:var(--muted); font-size:12px; }
 </style>
 </head>
 <body>
@@ -79,7 +90,19 @@
       <tbody id="joints"></tbody>
     </table>
   </section>
+  <section id="routine">
+    <div class="row">
+      <h2>Routine</h2>
+      <button id="rsave" title="Add the arm's current pose as a step">save pose</button>
+      <button id="rplay" class="go">▶ play</button>
+      <button id="rdemo" title="Replace the steps with a pick-and-place routine for the block">load demo</button>
+      <button id="rclear">clear</button>
+    </div>
+    <ol id="steps"></ol>
+  </section>
   <section class="row">
+    <label><input type="checkbox" id="trail" checked> tip trail</label>
+    <button id="resetblk" title="Put the block back on the left stand">reset block</button>
     <label>speed <select id="speed"><option>25</option><option selected>50</option><option>100</option></select> %</label>
     <label title="How the simulated servos really behave. The firmware assumes 270° until calibrated.">
       shoulder/elbow servos are <select id="travel"><option value="270">270°</option><option value="180">180°</option></select></label>
@@ -134,11 +157,13 @@ function log(text, cls) {
   const div = document.createElement('div');
   if (cls) div.className = cls;
   div.textContent = text;
-  const stick = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20;
   logEl.appendChild(div);
   while (logEl.childNodes.length > 500) logEl.removeChild(logEl.firstChild);
-  if (stick) logEl.scrollTop = logEl.scrollHeight;
+  if (logPinned) logEl.scrollTop = logEl.scrollHeight;
 }
+// Follow new lines unless the user scrolled up to read.
+let logPinned = true;
+logEl.onscroll = () => { logPinned = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20; };
 function send(line) { return fetch('/cmd', { method:'POST', body: line }); }
 
 const es = new EventSource('/events');
@@ -154,15 +179,12 @@ es.onmessage = (e) => {
   const cls = line.startsWith('ERR') ? 'err' : line.startsWith('ESTOP') ? 'stop'
             : (line.startsWith('OK') || line === 'DONE') ? 'ok' : '';
   log(line, cls);
-  const m = line.match(/^OK (\w+) -> (-?[\d.]+)(?: \(| ?$)/);
-  if (m) { const j = HW.findIndex(h => h.name === m[1]); if (j >= 0) setSlider(j, +m[2]); }
-  const all = line.match(/^OK moving to((?: -?[\d.]+){6})$/);
-  if (all) all[1].trim().split(' ').forEach((v, j) => setSlider(j, +v));
+  routineOnLine(line);
 };
 
 // Servo motion is stepped by the firmware's own clock (one packet every
 // 20 ms), so it stays correct even while the page isn't being drawn.
-let lastMs = null;
+let lastMs = null, lastPulseChange = 0;
 function stepServos(dt) {
   for (let j = 0; j < 6; j++) {
     if (us[j] <= 0) continue;  // limp: stays where it is (no gravity model)
@@ -178,6 +200,7 @@ function onPulses(line) {
   lastMs = ms;
   for (let j = 0; j < 6; j++) {
     const v = parseFloat(p[2 + j]);
+    if (v !== us[j]) lastPulseChange = performance.now();
     us[j] = v;
     const on = v > 0;
     if (on) {
@@ -214,8 +237,12 @@ const cells = HW.map((h, j) => {
   const [ , pulse, angle, sc, val] = tr.children;
   const slider = sc.firstChild;
   slider.oninput = () => { val.textContent = slider.value; };
-  slider.onchange = () => send(`move ${h.name} ${slider.value}`);
-  return { pulse, angle, slider, val };
+  slider.onchange = () => { send(`move ${h.name} ${slider.value}`); held = performance.now() + 600; };
+  // While nobody is dragging it, the slider follows the servo.
+  let held = 0;
+  slider.onpointerdown = () => { held = Infinity; };
+  const follow = () => { if (performance.now() > held && us[j] > 0) setSlider(j, tgt[j]); };
+  return { pulse, angle, slider, val, follow };
 });
 function setSlider(j, v) { cells[j].slider.value = v; cells[j].val.textContent = Math.round(v); }
 
@@ -274,16 +301,187 @@ function forward(q) {
   });
   const tip = c(0, CLAW.gripY);
   const jawGap = jawGapMm(q[5]);
-  return { sh, el, wr, rb, face, plateEnd, fingers, tip, jawGap };
+  return { sh, el, wr, rb, face, plateEnd, fingers, tip, jawGap, F4 };
 }
+
+// ---------------------------------------------------------------------------
+// Scene: a 30 mm block on one of two stands, for pick-and-place practice.
+// The stands sit where the demo routine's grasp poses put the jaws, because
+// with the default +-45 deg limits the claw can't reach the desk itself.
+// Sim only: the firmware knows nothing about the block.
+// ---------------------------------------------------------------------------
+const transpose = A => [0,1,2].map(i => [0,1,2].map(k => A[k][i]));
+const BLOCK = 30;  // mm cube
+// Demo poses (joint degrees, gripper last). Stand A is on the right, B on the left.
+const DEMO = { yawA:-35, yawB:35, above:[39, 37, 45, 85], grasp:[45, 42, 45, 85], home:[0, 0, 0, 0, 0, 10] };
+const stands = [DEMO.yawA, DEMO.yawB].map(yaw => {
+  const t = forward([yaw, ...DEMO.grasp, GRIP.open]).tip;
+  return { x:t[0], y:t[1], top:t[2] - BLOCK / 2, yaw, half:26 };
+});
+const block = { p:[0,0,0], R:rotZ(0), held:null, vz:0 };
+function resetBlock() {
+  const s = stands[0];
+  block.p = [s.x, s.y, s.top + BLOCK / 2]; block.R = rotZ(s.yaw); block.held = null; block.vz = 0;
+}
+resetBlock();
+// Highest surface under a point: the desk or a stand top.
+function supportZ(x, y) {
+  let z = 0;
+  for (const s of stands) {
+    const c = Math.cos(-s.yaw * D2R), n = Math.sin(-s.yaw * D2R);
+    const lx = (x - s.x) * c - (y - s.y) * n, ly = (x - s.x) * n + (y - s.y) * c;
+    if (Math.abs(lx) <= s.half && Math.abs(ly) <= s.half) z = Math.max(z, s.top);
+  }
+  return z;
+}
+// Gripper angle at which the jaws touch the block's sides.
+function contactDeg() {
+  let lo = GRIP.closed, hi = GRIP.open;
+  for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (jawGapMm(m) < BLOCK) lo = m; else hi = m; }
+  return (lo + hi) / 2;
+}
+const CONTACT = contactDeg();
+
+// Called every frame with the arm pose (gripper unclamped). Returns the
+// gripper angle to draw: the fingers stop at the block while it's held.
+let lastPhys = performance.now();
+function updateBlock(q) {
+  const now = performance.now(), dt = Math.min(0.05, (now - lastPhys) / 1000);
+  lastPhys = now;
+  const k = forward(q), gap = jawGapMm(q[5]);
+  if (!block.held && us[5] > 0 && gap <= BLOCK && Math.hypot(...sub(block.p, k.tip)) < 14 && block.vz === 0) {
+    const Rt = transpose(k.F4.R);
+    block.held = { p: mv(Rt, sub(block.p, k.F4.p)), R: mm(Rt, block.R) };
+  }
+  if (block.held && gap > BLOCK + 1) {
+    // Let go: the block drops upright onto whatever is under it.
+    const yaw = Math.atan2(block.R[1][0], block.R[0][0]) / D2R;
+    block.R = rotZ(yaw); block.held = null; block.vz = -1e-6;
+  }
+  if (block.held) {
+    block.p = add(k.F4.p, mv(k.F4.R, block.held.p));
+    block.R = mm(k.F4.R, block.held.R);
+  } else if (block.vz !== 0) {
+    block.vz -= 9810 * dt;
+    block.p[2] += block.vz * dt;
+    const floor = supportZ(block.p[0], block.p[1]) + BLOCK / 2;
+    if (block.p[2] <= floor) { block.p[2] = floor; block.vz = 0; }
+  }
+  return block.held ? Math.max(q[5], CONTACT) : q[5];
+}
+
+// Box faces for the painter: center c, rotation R, half sizes h.
+function boxFaces(c, R, h, color) {
+  const faces = [];
+  for (let ax = 0; ax < 3; ax++) for (const sgn of [-1, 1]) {
+    const u = (ax + 1) % 3, v = (ax + 2) % 3, pts = [];
+    for (const [a, b] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+      const l = [0,0,0]; l[ax] = sgn * h[ax]; l[u] = a * h[u]; l[v] = b * h[v];
+      pts.push(add(c, mv(R, l)));
+    }
+    const nl = [0,0,0]; nl[ax] = sgn;
+    faces.push({ t:'f', pts3:pts, n: mv(R, nl), c: color });
+  }
+  return faces;
+}
+const LIGHT = norm([0.35, -0.45, 0.82]);
+function shade(hex, n) {
+  const k = 0.62 + 0.38 * Math.max(0, dot(n, LIGHT));
+  const v = parseInt(hex.slice(1), 16);
+  return `rgb(${[16, 8, 0].map(s => Math.round(((v >> s) & 255) * k)).join(',')})`;
+}
+
+// Tip trail
+const trail = [];
+function pushTrail(p) {
+  const last = trail[trail.length - 1];
+  if (!last || Math.hypot(...sub(p, last)) > 2) { trail.push(p); if (trail.length > 400) trail.shift(); }
+}
+
+// ---------------------------------------------------------------------------
+// Routine: a list of commands played one after another. Each step waits for
+// the firmware's DONE (or for the pulses to stop changing, if nothing moved).
+// ---------------------------------------------------------------------------
+const stepsEl = document.getElementById('steps'), playBtn = document.getElementById('rplay');
+let steps = JSON.parse(localStorage.getItem('deskarm.steps') || '[]');
+let playing = null;  // { i, sentAt, gotReply, done }
+const fmt = v => (Math.round(v * 10) / 10).toString();
+function demoSteps() {
+  const at = (yaw, p, g) => `moveall ${yaw} ${p.join(' ')} ${g}`;
+  return [
+    'grip open',
+    at(DEMO.yawA, DEMO.above, '*'),
+    at(DEMO.yawA, DEMO.grasp, '*'),
+    `grip hold ${BLOCK}`,
+    at(DEMO.yawA, DEMO.above, '*'),
+    at(DEMO.yawB, DEMO.above, '*'),
+    at(DEMO.yawB, DEMO.grasp, '*'),
+    'grip open',
+    at(DEMO.yawB, DEMO.above, '*'),
+    'home',
+  ];
+}
+function drawSteps() {
+  localStorage.setItem('deskarm.steps', JSON.stringify(steps));
+  stepsEl.innerHTML = '';
+  steps.forEach((cmd, i) => {
+    const li = document.createElement('li');
+    li.title = 'Click to run this step';
+    if (playing && playing.i === i) li.className = 'now';
+    li.innerHTML = '<span></span><button title="Remove">✕</button>';
+    li.firstChild.textContent = cmd;
+    li.onclick = () => { if (!playing) send(cmd); };
+    li.lastChild.onclick = (e) => { e.stopPropagation(); steps.splice(i, 1); drawSteps(); };
+    stepsEl.appendChild(li);
+  });
+  playBtn.textContent = playing ? '■ stop' : '▶ play';
+  playBtn.className = playing ? 'stop' : 'go';
+  const cur = stepsEl.children[playing ? playing.i : -1];
+  if (cur) cur.scrollIntoView({ block:'nearest' });
+}
+function runStep(i) {
+  if (i >= steps.length) { playing = null; drawSteps(); log('[sim] routine finished', 'sim'); return; }
+  playing = { i, sentAt: performance.now(), gotReply:false, done:false };
+  drawSteps();
+  send(steps[i]);
+}
+function routineOnLine(line) {
+  if (!playing) return;
+  if (line.startsWith('ERR') || line.startsWith('ESTOP')) {
+    log(`[sim] routine stopped at step ${playing.i + 1}`, 'sim'); playing = null; drawSteps(); return;
+  }
+  if (line.startsWith('OK')) playing.gotReply = true;
+  if (line === 'DONE' && playing.gotReply) playing.done = true;
+}
+function routineTick() {
+  if (!playing) return;
+  const now = performance.now();
+  const quiet = playing.gotReply && now - playing.sentAt > 700 && now - lastPulseChange > 400;
+  if (playing.advancing || !(playing.done || quiet)) return;
+  playing.advancing = true;
+  const p = playing;
+  setTimeout(() => { if (playing === p) runStep(p.i + 1); }, 250);
+}
+document.getElementById('rsave').onclick = () => {
+  if (!us.some(v => v > 0)) return log('[sim] wake the arm before saving a pose', 'sim');
+  steps.push('moveall ' + ang.map(fmt).join(' ')); drawSteps();
+};
+playBtn.onclick = () => {
+  if (playing) { playing = null; send('stop'); drawSteps(); return; }
+  if (steps.length) runStep(0);
+};
+document.getElementById('rdemo').onclick = () => { steps = demoSteps(); drawSteps(); };
+document.getElementById('rclear').onclick = () => { if (!playing) { steps = []; drawSteps(); } };
+document.getElementById('resetblk').onclick = resetBlock;
+drawSteps();
 
 // ---------------------------------------------------------------------------
 // Rendering: a hand-rolled perspective camera on a 2D canvas.
 // ---------------------------------------------------------------------------
 const cv = document.getElementById('c'), ctx = cv.getContext('2d');
-const VIEW0 = { az: -55, el: 22, dist: 1150 };
+const VIEW0 = { az: -20, el: 24, dist: 1100 };
 let cam = { ...VIEW0 };
-const LOOK = [0, 0, 190];
+const LOOK = [90, 0, 170];
 let W = 0, H = 0, dpr = 1;
 
 function resize() {
@@ -357,10 +555,27 @@ function render() {
   drawGrid(C);
   drawBase(C);
 
-  const k = forward(ang);
+  const q = ang.slice();
+  q[5] = updateBlock(ang);
+  const k = forward(q);
+  pushTrail(k.tip);
+  routineTick();
   const on = j => us[j] > 0;
   const col = (j, c) => on(j) ? c : '#b9bec6';
   const prims = [];
+  // Stands and block
+  stands.forEach((st, i) => prims.push(...boxFaces([st.x, st.y, st.top / 2], rotZ(st.yaw), [st.half, st.half, st.top / 2],
+                                                   i ? '#c9b48f' : '#b9c2cc')));
+  prims.push(...boxFaces(block.p, block.R, [BLOCK/2, BLOCK/2, BLOCK/2], '#2da44e'));
+  if (document.getElementById('trail').checked && trail.length > 1) {
+    ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    for (let i = 1; i < trail.length; i++) {
+      const A = project(C, trail[i-1]), B = project(C, trail[i]);
+      if (!A || !B) continue;
+      ctx.strokeStyle = `rgba(207,34,46,${(0.08 + 0.6 * i / trail.length).toFixed(2)})`;
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+    }
+  }
   const seg = (a, b, w, c) => prims.push({ t:'s', a, b, w, c });
   const ball = (p, r, c) => prims.push({ t:'b', p, r, c });
 
@@ -386,11 +601,18 @@ function render() {
   if (low) for (const p of prims) if (p.t === 's') p.c = '#d1242f';
 
   for (const p of prims) {
-    const pts = p.t === 's' ? [project(C, p.a), project(C, p.b)] : [project(C, p.p)];
+    const pts = p.t === 's' ? [project(C, p.a), project(C, p.b)] : p.t === 'f' ? p.pts3.map(x => project(C, x)) : [project(C, p.p)];
     p.pts = pts; p.z = pts.some(x => !x) ? Infinity : pts.reduce((s, x) => s + x[2], 0) / pts.length;
   }
   prims.filter(p => p.z !== Infinity).sort((a, b) => b.z - a.z).forEach(p => {
-    if (p.t === 's') {
+    if (p.t === 'f') {
+      const ctr = p.pts3.reduce((a, b) => add(a, b)).map(v => v / 4);
+      if (dot(p.n, sub(ctr, C.pos)) >= 0) return;  // facing away
+      ctx.fillStyle = shade(p.c, p.n);
+      ctx.beginPath(); p.pts.forEach((A, i) => i ? ctx.lineTo(A[0], A[1]) : ctx.moveTo(A[0], A[1]));
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1; ctx.stroke();
+    } else if (p.t === 's') {
       const [A, B] = p.pts;
       ctx.strokeStyle = p.c; ctx.lineCap = 'round';
       ctx.lineWidth = Math.max(2, p.w * C.f / ((A[2] + B[2]) / 2));
@@ -405,14 +627,19 @@ function render() {
   // HUD, joint table, warnings
   document.getElementById('hud').textContent =
     `tip  x ${k.tip[0].toFixed(0)}  y ${k.tip[1].toFixed(0)}  z ${k.tip[2].toFixed(0)} mm` +
-    `   reach ${Math.hypot(k.tip[0], k.tip[1]).toFixed(0)} mm   jaws ${k.jawGap.toFixed(0)} mm`;
+    `   reach ${Math.hypot(k.tip[0], k.tip[1]).toFixed(0)} mm   jaws ${k.jawGap.toFixed(0)} mm` + (block.held ? "   holding block" : "");
   const w = [];
   if (low) w.push(['bad', 'Collision: part of the arm is below the desk surface']);
+  if (block.held) {
+    const push = jawGapMm(CONTACT) - jawGapMm(Math.max(GRIP.closed, tgt[5]));
+    if (push > 4.5) w.push(['bad', `Gripper squeezing the block ${push.toFixed(0)} mm too tight: servo stalling (use grip hold ${BLOCK})`]);
+  }
   if (on(5) && ang[5] < -0.5)
     w.push(['bad', `Gripper pushing ${(-ang[5]).toFixed(0)}° past closed: jaws jammed, servo stalling`]);
   HW.forEach((h, j) => {
     cells[j].pulse.textContent = on(j) ? us[j].toFixed(0) : 'off';
     cells[j].angle.textContent = ang[j].toFixed(1);
+    cells[j].follow();
     cells[j].pulse.classList.toggle('off', !on(j));
     cells[j].angle.classList.toggle('off', !on(j));
     if (h.limit && Math.abs(ang[j]) > h.limit + 0.5)
