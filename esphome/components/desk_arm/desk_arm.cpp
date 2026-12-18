@@ -35,7 +35,7 @@ void DeskArm::setup() {
   pca_ok_ = arm_.begin();
   if (!pca_ok_) {
     ESP_LOGE(TAG, "PCA9685 not found at 0x%02X (SDA=%d SCL=%d)", PCA9685_ADDR, I2C_SDA, I2C_SCL);
-    this->status_set_error("PCA9685 not found");
+    this->status_set_error();
   }
   last_tick_ms_ = millis();
 }
