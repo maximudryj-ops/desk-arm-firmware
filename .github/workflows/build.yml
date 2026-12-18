@@ -31,3 +31,48 @@ jobs:
             | timeout 30 ./arm_sim --no-telemetry | tee out.txt
           grep -q "OK grip 35.0 deg, jaw gap 62.2 mm" out.txt
           grep -q "OK grip 0.0 deg, jaw gap 1.0 mm" out.txt
+      - name: Goto smoke test
+        run: |
+          printf 'wake\n#wait 6000\ngoto 250 0 300\n#wait 6000\nwhere\ngoto 200 0 20 -90\n' \
+            | timeout 30 ./arm_sim --no-telemetry | tee out.txt
+          grep -q "OK at x 250.0 y 0.0 z 300.0" out.txt
+          grep -q "ERR x 200.0 y 0.0 z 20.0 at that pitch: needs a joint past its limits" out.txt
+
+  kinematics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kinematics tests
+        run: g++ -std=gnu++17 -O2 -Wall -I src test/kinematics_test.cpp src/kinematics.cpp -o kin_test && ./kin_test
+
+  esphome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The ESPHome component's copy of the arm code matches src/
+        run: |
+          for f in arm.h arm.cpp config.h config.cpp kinematics.h kinematics.cpp storage.h storage.cpp; do
+            diff -u src/$f esphome/components/desk_arm/$f || { echo "Run esphome/sync-core.sh"; exit 1; }
+          done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            esphome/.esphome
+          key: esphome-${{ hashFiles('esphome/*.yaml', 'esphome/components/**') }}
+          restore-keys: esphome-
+      - run: pip install esphome
+      - name: Dummy secrets for the build
+        working-directory: esphome
+        run: |
+          sed 's#"base64-key-from-esphome.io/components/api"#"MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="#' \
+            secrets.example.yaml > secrets.yaml
+      - name: Build the arm
+        working-directory: esphome
+        run: esphome compile desk-arm.yaml
+      - name: Build the controller
+        working-directory: esphome
+        run: esphome compile handheld-controller.yaml

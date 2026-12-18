@@ -4,6 +4,7 @@
 #include "config.h"
 #include "arm.h"
 #include "storage.h"
+#include "kinematics.h"
 
 static Arm arm;
 
@@ -124,6 +125,9 @@ static void printHelp() {
       "  jog J delta        move one joint by delta degrees\n"
       "  speed pct          speed and acceleration scale, 5-100 %\n"
       "  status             angles, targets, pulses\n"
+      "Position (mm from the desk under the base, +Z up; pitch: 0 level, -90 down)\n"
+      "  where              where the middle of the jaws is, and the claw pitch\n"
+      "  goto x y z [pitch] move the jaws there (no pitch: the closest one that fits)\n"
       "Gripper (closing moves are slow)\n"
       "  grip               gripper angle and jaw gap\n"
       "  grip open          open fully\n"
@@ -295,6 +299,47 @@ static void handleCommand(char* line) {
     Serial.print(F("OK moving to"));
     for (uint8_t j = 0; j < NUM_JOINTS; j++) Serial.printf(" %.1f", arm.js[j].target);
     Serial.println();
+    return;
+  }
+
+  if (!strcmp(cmd, "where")) {
+    float q[NUM_JOINTS], t[NUM_JOINTS];
+    for (uint8_t j = 0; j < NUM_JOINTS; j++) { q[j] = arm.js[j].pos; t[j] = arm.js[j].target; }
+    ToolPose p = forwardKin(q), pt = forwardKin(t);
+    Serial.printf("OK at x %.1f y %.1f z %.1f pitch %.1f (target x %.1f y %.1f z %.1f pitch %.1f)\n",
+                  p.x, p.y, p.z, p.pitch, pt.x, pt.y, pt.z, pt.pitch);
+    return;
+  }
+
+  if (!strcmp(cmd, "goto")) {
+    ToolPose want;
+    bool pitchGiven = argc == 5;
+    if ((argc != 4 && argc != 5) || !parseFloat(argv[1], want.x) || !parseFloat(argv[2], want.y) ||
+        !parseFloat(argv[3], want.z) || (pitchGiven && !parseFloat(argv[4], want.pitch))) {
+      Serial.println(F("ERR usage: goto x y z [pitch]"));
+      return;
+    }
+    if (!requireActive()) return;
+    JointRange lim;
+    float near[NUM_JOINTS], q[NUM_JOINTS];
+    for (uint8_t j = 0; j < NUM_JOINTS; j++) near[j] = q[j] = arm.js[j].target;
+    for (uint8_t j = 0; j < 4; j++) { lim.lo[j] = arm.cfg.j[j].minDeg; lim.hi[j] = arm.cfg.j[j].maxDeg; }
+    IkStatus st;
+    if (pitchGiven) {
+      st = inverseKin(want, lim, near, q);
+    } else {
+      want.pitch = forwardKin(near).pitch;  // keep the claw angle if it can
+      st = inverseKinAnyPitch(want, lim, near, q, &want.pitch);
+    }
+    if (st != IkStatus::Ok) {
+      Serial.printf("ERR x %.1f y %.1f z %.1f%s: %s\n", want.x, want.y, want.z,
+                    pitchGiven ? " at that pitch" : "", ikStatusText(st));
+      return;
+    }
+    bool use[NUM_JOINTS] = {true, true, true, true, false, false};  // roll and grip stay
+    arm.setTargetsCoordinated(q, use);
+    Serial.printf("OK going to x %.1f y %.1f z %.1f pitch %.1f: joints %.1f %.1f %.1f %.1f\n",
+                  want.x, want.y, want.z, want.pitch, q[0], q[1], q[2], q[3]);
     return;
   }
 

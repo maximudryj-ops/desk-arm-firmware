@@ -1,0 +1,54 @@
+# Desk arm section for the Home Assistant "Controller" dashboard.
+# How to add it: open the Controller dashboard, pencil (edit) > three dots >
+# Raw configuration editor, and paste this as a new entry under `sections:`
+# of the view that holds your joystick cards (indent it to line up with the
+# existing "New section"). Entity ids assume the arm's ESPHome name is
+# "desk-arm" (from esphome/desk-arm.yaml); fix them if HA named them differently.
+type: grid
+cards:
+  - type: heading
+    heading: Desk arm
+  - type: tile
+    entity: switch.desk_arm_controller_mode
+    name: Controller mode
+    features_position: inline
+    features:
+      - type: toggle
+  - type: tile
+    entity: sensor.desk_arm_state
+    name: State
+  - type: tile
+    entity: binary_sensor.desk_arm_controller_connected
+    name: Controller link
+  - type: horizontal-stack
+    cards:
+      - type: button
+        entity: button.desk_arm_wake
+        name: Wake
+        icon: mdi:power
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.desk_arm_wake}}
+      - type: button
+        entity: button.desk_arm_home
+        name: Home
+        icon: mdi:home
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.desk_arm_home}}
+      - type: button
+        entity: button.desk_arm_rest
+        name: Rest
+        icon: mdi:sleep
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.desk_arm_rest}}
+      - type: button
+        entity: button.desk_arm_stop
+        name: Stop
+        icon: mdi:stop
+        tap_action: {action: perform-action, perform_action: button.press, target: {entity_id: button.desk_arm_stop}}
+  - type: entities
+    title: Joints
+    entities:
+      - number.desk_arm_base
+      - number.desk_arm_shoulder
+      - number.desk_arm_elbow
+      - number.desk_arm_wrist_pitch
+      - number.desk_arm_wrist_roll
+      - number.desk_arm_claw
+      - number.desk_arm_speed

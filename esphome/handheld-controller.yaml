@@ -1,0 +1,186 @@
+# Handheld controller for the desk arm: its own ESP32, two analog joysticks
+# and three buttons. Built on the existing "handheld-controller" device: the
+# joystick sensors still show in Home Assistant as before, and on top of that
+# the controller sends its sticks and buttons straight to the arm over
+# ESP-NOW 20 times a second. The arm only acts on them while the
+# "Controller mode" switch in Home Assistant is on.
+# Full guide: esphome/README.md
+#
+# Before flashing:
+#   - secrets.yaml needs wifi_ssid, wifi_password and controller_api_key (use
+#     the API key this device already has, so Home Assistant keeps working).
+#   - put the arm's MAC address in arm_mac below.
+#   - set the button pins to how your buttons are wired.
+
+substitutions:
+  # The arm's Wi-Fi MAC address. The arm's log prints it at boot (look for
+  # "MAC Address"), or find it in Home Assistant under the arm's device info.
+  arm_mac: "00:00:00:00:00:00"
+  # Buttons: normally-open, from the pin to GND (internal pull-ups are used).
+  # CHANGE THESE to the pins your buttons are on.
+  wake_pin: GPIO25
+  home_pin: GPIO26
+  rest_pin: GPIO27
+
+esphome:
+  name: handheld-controller
+  friendly_name: handheld-controller
+
+esp32:
+  variant: esp32
+
+logger:
+
+api:
+  encryption:
+    key: !secret controller_api_key
+
+ota:
+  - platform: esphome
+
+# Same Wi-Fi as the arm: that keeps both radios on the same channel, which
+# ESP-NOW needs.
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Keep the radio awake: power saving delays the packets to the arm.
+  power_save_mode: none
+  ap:
+    ssid: handheld-contro Fallback Hotspot
+
+captive_portal:
+
+espnow:
+  peers:
+    - ${arm_mac}
+
+sensor:
+  # Each stick axis reads -100..100 %, 0 inside the dead zone. Right and up
+  # are positive (the multiply: -1 lines flip the axes that read backwards).
+  # The arm uses these numbers as they are, so if a direction is wrong on the
+  # arm, fix it here (add or remove multiply: -1).
+  - platform: adc
+    pin: GPIO33
+    id: left_y
+    name: "Left Joystick Y"
+    attenuation: auto
+    update_interval: 50ms
+    unit_of_measurement: "%"
+    device_class: ""
+    accuracy_decimals: 0
+    filters:
+      - lambda: &joystick_position |-
+          const float minimum = 0.075f;  // volts at one end of travel
+          const float center = 1.65f;    // volts at rest
+          const float maximum = 3.12f;   // volts at the other end
+          const float deadzone = 5.0f;   // % around center that counts as 0
+
+          if (isnan(x)) return x;
+
+          float position = x < center
+              ? 100.0f * (x - center) / (center - minimum)
+              : 100.0f * (x - center) / (maximum - center);
+
+          if (position < -100.0f) position = -100.0f;
+          if (position > 100.0f) position = 100.0f;
+
+          if (position >= -deadzone && position <= deadzone)
+            return 0.0f;
+
+          return position > 0.0f
+              ? (position - deadzone) * 100.0f / (100.0f - deadzone)
+              : (position + deadzone) * 100.0f / (100.0f - deadzone);
+
+  - platform: adc
+    pin: GPIO32
+    id: left_x
+    name: "Left Joystick X"
+    attenuation: auto
+    update_interval: 50ms
+    unit_of_measurement: "%"
+    device_class: ""
+    accuracy_decimals: 0
+    filters:
+      - lambda: *joystick_position
+      - multiply: -1
+
+  - platform: adc
+    pin: GPIO34
+    id: right_x
+    name: "Right Joystick X"
+    attenuation: auto
+    update_interval: 50ms
+    unit_of_measurement: "%"
+    device_class: ""
+    accuracy_decimals: 0
+    filters:
+      - lambda: *joystick_position
+
+  - platform: adc
+    pin: GPIO35
+    id: right_y
+    name: "Right Joystick Y"
+    attenuation: auto
+    update_interval: 50ms
+    unit_of_measurement: "%"
+    device_class: ""
+    accuracy_decimals: 0
+    filters:
+      - lambda: *joystick_position
+      - multiply: -1
+
+binary_sensor:
+  - platform: gpio
+    id: wake_button
+    name: "Wake button"
+    pin:
+      number: ${wake_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 30ms
+  - platform: gpio
+    id: home_button
+    name: "Home button"
+    pin:
+      number: ${home_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 30ms
+  - platform: gpio
+    id: rest_button
+    name: "Rest button"
+    pin:
+      number: ${rest_pin}
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on_off: 30ms
+
+# Every 50 ms: send 8 bytes to the arm.
+#   'D' 'A' 1  left-x left-y right-x right-y buttons
+# Axes are the sensor values above as signed bytes, -100..100.
+# Buttons: bit 0 wake, bit 1 home, bit 2 rest, 1 = held down.
+# The arm side of this is on_controller_packet() in
+# components/desk_arm/desk_arm.cpp: change both together.
+interval:
+  - interval: 50ms
+    then:
+      - espnow.send:
+          address: ${arm_mac}
+          wait_for_sent: false
+          data: !lambda |-
+            auto axis = [](float v) -> uint8_t {
+              if (isnan(v)) return 0;  // no reading yet: treat as centered
+              v = std::max(-100.0f, std::min(100.0f, v));
+              return (uint8_t) (int8_t) lroundf(v);
+            };
+            uint8_t buttons = (id(wake_button).state ? 1 : 0) |
+                              (id(home_button).state ? 2 : 0) |
+                              (id(rest_button).state ? 4 : 0);
+            return std::vector<uint8_t>{
+                'D', 'A', 1,
+                axis(id(left_x).state), axis(id(left_y).state),
+                axis(id(right_x).state), axis(id(right_y).state),
+                buttons};
