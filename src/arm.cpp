@@ -42,7 +42,10 @@ float Arm::absClamp(uint8_t j, float deg) const {
 }
 
 float Arm::softClamp(uint8_t j, float deg) const {
-  return absClamp(j, constrain(deg, cfg.j[j].minDeg, cfg.j[j].maxDeg));
+  float d = constrain(deg, cfg.j[j].minDeg, cfg.j[j].maxDeg);
+  // The gripper never goes past closed (stall) or open, whatever is in flash.
+  if (j == GRIP_JOINT) d = constrain(d, GRIP_CLOSED_DEG, GRIP_OPEN_DEG);
+  return absClamp(j, d);
 }
 
 void Arm::setSpeedScale(float s) { scale_ = constrain(s, 0.05f, 1.0f); }
@@ -124,6 +127,9 @@ void Arm::update(float dt) {
     float aMax = JOINT_DEFAULTS[j].maxAcc * scale_;
     float vMax = JOINT_DEFAULTS[j].maxVel * scale_;
     if (s.vCap > 0.0f && s.vCap < vMax) vMax = s.vCap;
+    // The gripper always closes slowly, whatever command moved it, so the
+    // jaws meet an object gently.
+    if (j == GRIP_JOINT && s.target < s.pos && vMax > GRIP_CLOSE_VEL) vMax = GRIP_CLOSE_VEL;
 
     float err = s.target - s.pos;
     if (fabsf(err) < 0.01f && fabsf(s.vel) <= aMax * dt) {

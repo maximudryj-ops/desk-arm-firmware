@@ -66,6 +66,8 @@
     <button class="stop" data-cmd="estop">E-STOP</button>
     <button data-cmd="clear">clear</button>
     <button data-cmd="release">release</button>
+    <button data-cmd="grip open">grip open</button>
+    <button data-cmd="grip close">grip close</button>
     <button data-cmd="status">status</button>
     <button data-cmd="cal">cal</button>
     <button data-cmd="help">help</button>
@@ -106,8 +108,19 @@ const HW = [
 // of the wrist-roll horn) is an ESTIMATE: measure it in Onshape.
 const G = { shoulderZ:85, upper:140.35, fore:113, rollY:16.5, rollFace:45 };
 // Two-finger claw from cad/claw.py, in claw coordinates [x, distance from mount face].
-const CLAW = { plateLen:46, px:11.25, py:32, knee:[15.25, 52], pad0:[4.5, 66], tip:[4.5, 82], gripY:74, gear:12.5 };
-const SLIDER = [[-90,90], [-45,45], [-45,45], [-45,45], [-90,90], [0,35]];  // firmware default soft limits
+const CLAW = { plateLen:46, px:11.25, py:32, knee:[15.25, 52], pad0:[4.5, 66], tip:[4.5, 82], gripY:74, gear:12.5,
+               closedGap:1 };
+// Gripper angle range: must match GRIP_CLOSED_DEG / GRIP_OPEN_DEG in src/config.h
+// (claw.py: 0 = jaws 1 mm apart, OPEN_DEG = 35 fully open).
+const GRIP = { closed:0, open:35 };
+// Jaw gap at the tips for a gripper angle: the inner front corner of finger A's
+// pad turned about its pivot. Same formula as gripGapMm() in src/config.cpp.
+function jawGapMm(deg) {
+  const t = Math.max(GRIP.closed, deg) * D2R;
+  const dx = CLAW.px - CLAW.closedGap / 2, dy = CLAW.tip[1] - CLAW.py;
+  return 2 * (CLAW.px - dx * Math.cos(t) + dy * Math.sin(t));
+}
+const SLIDER = [[-90,90], [-45,45], [-45,45], [-45,45], [-90,90], [GRIP.closed, GRIP.open]];  // firmware default soft limits
 
 const us = Array(6).fill(0), ang = Array(6).fill(0), tgt = Array(6).fill(0);
 const atStop = Array(6).fill(false), wasOn = Array(6).fill(false);
@@ -141,7 +154,7 @@ es.onmessage = (e) => {
   const cls = line.startsWith('ERR') ? 'err' : line.startsWith('ESTOP') ? 'stop'
             : (line.startsWith('OK') || line === 'DONE') ? 'ok' : '';
   log(line, cls);
-  const m = line.match(/^OK (\w+) -> (-?[\d.]+)(?: \(clamped| ?$)/);
+  const m = line.match(/^OK (\w+) -> (-?[\d.]+)(?: \(| ?$)/);
   if (m) { const j = HW.findIndex(h => h.name === m[1]); if (j >= 0) setSlider(j, +m[2]); }
   const all = line.match(/^OK moving to((?: -?[\d.]+){6})$/);
   if (all) all[1].trim().split(' ').forEach((v, j) => setSlider(j, +v));
@@ -260,7 +273,7 @@ function forward(q) {
     return { pivot: c(cx, cy), knee: turn(CLAW.knee), pad0: turn(CLAW.pad0), tip: turn(CLAW.tip) };
   });
   const tip = c(0, CLAW.gripY);
-  const jawGap = Math.hypot(...sub(fingers[0].tip, fingers[1].tip)) - 2 * CLAW.tip[0] + 1;
+  const jawGap = jawGapMm(q[5]);
   return { sh, el, wr, rb, face, plateEnd, fingers, tip, jawGap };
 }
 

@@ -64,3 +64,34 @@ struct JointDefaults {
 };
 
 extern const JointDefaults JOINT_DEFAULTS[NUM_JOINTS];
+
+// ---------------------------------------------------------------------------
+// Gripper (two-finger claw, cad/claw.py)
+// ---------------------------------------------------------------------------
+// MG90S on PCA9685 channel 5 (JOINT_DEFAULTS[5]). Its horn turns finger A
+// directly and finger A's gear turns finger B, so the joint angle IS the
+// finger angle. sim/viewer.html uses the same numbers: keep them in step.
+constexpr uint8_t GRIP_JOINT = 5;
+constexpr float GRIP_CLOSED_DEG = 0.0f;   // jaws 1 mm apart (claw.py CLOSED_GAP)
+constexpr float GRIP_OPEN_DEG = 35.0f;    // fully open (claw.py OPEN_DEG)
+// Hard bounds for the gripper, applied on top of the soft limits and to
+// 'limit grip': below CLOSED the jaws push into each other and stall the
+// servo, above OPEN the fingers leave the range checked in CAD.
+
+// Jaw geometry from claw.py, used to turn a jaw gap (mm) into an angle.
+// Finger A pivots at (-11.25, 32); the inner front corner of its pad is at
+// (-0.5, 82) when closed. Gap at the tips = 2 * -x of that corner, rotated.
+constexpr float GRIP_PIVOT_X = 11.25f;    // CD / 2
+constexpr float GRIP_TIP_DX = 10.75f;     // pivot to pad inner edge, along X
+constexpr float GRIP_TIP_DY = 50.0f;      // pivot to pad tip, along Y
+
+// Every closing move of the gripper (grip, move, moveall, home, rest) runs no
+// faster than this, so the jaws meet an object gently. Opening is normal speed.
+constexpr float GRIP_CLOSE_VEL = 15.0f;   // deg/s at the finger
+// 'grip hold W' aims this much tighter than the object width W, so the servo
+// pushes only a few degrees past contact instead of driving to full close.
+constexpr float GRIP_SQUEEZE_MM = 2.0f;
+
+// Jaw gap at the tips (mm) for a gripper angle, and the inverse.
+float gripGapMm(float deg);
+float gripDegForGap(float mm);
