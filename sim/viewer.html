@@ -105,7 +105,8 @@ const HW = [
   { name:'grip',     travel:180, speed:600, dir: 1, offset:0, limit:null },
 ];
 // Geometry from the CAD handoff (mm). rollFace (wrist pitch axis to the face
-// of the wrist-roll horn) is an ESTIMATE: measure it in Onshape.
+// of the wrist-roll horn) is an ESTIMATE: measure it in Onshape. The firmware's
+// kinematics use the same numbers (ARM_* in src/config.h): keep them in step.
 const G = { shoulderZ:85, upper:140.35, fore:113, rollY:16.5, rollFace:45 };
 // Two-finger claw from cad/claw.py, in claw coordinates [x, distance from mount face].
 const CLAW = { plateLen:46, px:11.25, py:32, knee:[15.25, 52], pad0:[4.5, 66], tip:[4.5, 82], gripY:74, gear:12.5,
@@ -274,7 +275,12 @@ function forward(q) {
   });
   const tip = c(0, CLAW.gripY);
   const jawGap = jawGapMm(q[5]);
-  return { sh, el, wr, rb, face, plateEnd, fingers, tip, jawGap };
+  // Claw angle above horizontal, as the firmware's 'where' reports it
+  // (forwardKin in src/kinematics.cpp): measured from "away from the base".
+  const phi = q[1] + q[2] + q[3];
+  const a = tip[0] * Math.cos(q[0]*D2R) + tip[1] * Math.sin(q[0]*D2R);
+  const pitch = ((a >= 0 ? 90 - phi : 90 + phi) + 540) % 360 - 180;
+  return { sh, el, wr, rb, face, plateEnd, fingers, tip, jawGap, pitch };
 }
 
 // ---------------------------------------------------------------------------
@@ -404,7 +410,7 @@ function render() {
 
   // HUD, joint table, warnings
   document.getElementById('hud').textContent =
-    `tip  x ${k.tip[0].toFixed(0)}  y ${k.tip[1].toFixed(0)}  z ${k.tip[2].toFixed(0)} mm` +
+    `tip  x ${k.tip[0].toFixed(0)}  y ${k.tip[1].toFixed(0)}  z ${k.tip[2].toFixed(0)} mm  pitch ${k.pitch.toFixed(0)}°` +
     `   reach ${Math.hypot(k.tip[0], k.tip[1]).toFixed(0)} mm   jaws ${k.jawGap.toFixed(0)} mm`;
   const w = [];
   if (low) w.push(['bad', 'Collision: part of the arm is below the desk surface']);
