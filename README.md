@@ -118,6 +118,10 @@ wrist pitch tip the arm toward +X. The gripper is positive = open.
 | `move J deg`, `jog J delta` | move one joint |
 | `moveall a b c d e f` | coordinated move, `*` keeps a joint |
 | `speed pct` | 5-100 % |
+| `grip open`, `grip close` | open fully, close slowly to a 1 mm gap |
+| `grip width mm` | set the jaw gap at the tips (1-62 mm) |
+| `grip hold mm` | close slowly on an object that wide, aiming 2 mm tighter for a light squeeze |
+| `grip` | gripper angle and jaw gap |
 | `status`, `cal` | current state, calibration table |
 | `jogus J us` | raw pulse, ignores soft limits (calibration only) |
 | `cal zero J`, `cal span J deg`, `cal flip J` | calibrate |
@@ -127,6 +131,28 @@ wrist pitch tip the arm toward +X. The gripper is positive = open.
 Joints can be `0`-`5` or `yaw shoulder elbow wpitch wroll grip`. Replies start
 with `OK` or `ERR`. `DONE` is printed when a move finishes, so a PC program
 can drive the arm later.
+
+## Gripper
+
+The claw from `cad/claw.py` is on PCA9685 channel 5 (MG90S). Its horn turns
+finger A directly, so the gripper angle is the finger angle: 0 deg = jaws 1 mm
+apart, 35 deg = fully open (62 mm at the tips). These numbers live in
+`src/config.h` (`GRIP_CLOSED_DEG`, `GRIP_OPEN_DEG`, jaw geometry) and in
+`sim/viewer.html` (`GRIP`, `CLAW`, `jawGapMm`); keep the two in step if the
+CAD changes.
+
+- The gripper is never driven past 0 deg (the jaws would push into each other
+  and stall the servo) or past 35 deg, whatever the soft limits in flash say.
+  `limit grip` refuses values outside 0-35.
+- Every closing move runs at 15 deg/s or less (`GRIP_CLOSE_VEL`), whichever
+  command caused it. Opening uses the normal speed.
+- Holding an object means the servo keeps pushing (the gears don't lock).
+  Use `grip hold W` with the object's width rather than `grip close`, so the
+  servo only pushes a few degrees past contact. `GRIP_SQUEEZE_MM` sets how
+  hard.
+- With the horn off, find the closed position with `jogus grip us`, fit finger
+  A with the jaws 1 mm apart, then `cal zero grip`. Open to the CAD stop and
+  `cal span grip 35`.
 
 ## Still unverified
 

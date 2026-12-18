@@ -124,6 +124,12 @@ static void printHelp() {
       "  jog J delta        move one joint by delta degrees\n"
       "  speed pct          speed and acceleration scale, 5-100 %\n"
       "  status             angles, targets, pulses\n"
+      "Gripper (closing moves are slow)\n"
+      "  grip               gripper angle and jaw gap\n"
+      "  grip open          open fully\n"
+      "  grip close         close slowly to a 1 mm gap\n"
+      "  grip width mm      move the jaws to this gap at the tips\n"
+      "  grip hold mm       close slowly on an object this wide, with a light squeeze\n"
       "Calibration (send 'save' afterwards)\n"
       "  jogus J us         move one joint to a raw pulse (ignores soft limits)\n"
       "  cal zero J         the joint is physically at 0 deg now\n"
@@ -235,6 +241,34 @@ static void handleCommand(char* line) {
     return;
   }
 
+  if (!strcmp(cmd, "grip")) {
+    const char* sub = argc >= 2 ? argv[1] : "";
+    JointState& g = arm.js[GRIP_JOINT];
+    if (argc == 1) {
+      Serial.printf("OK grip %.1f deg, jaw gap %.1f mm (target %.1f deg, %.1f mm)\n", g.pos,
+                    gripGapMm(g.pos), g.target, gripGapMm(g.target));
+      return;
+    }
+    float want, mm = 0.0f;
+    if (!strcmp(sub, "open") && argc == 2) {
+      want = GRIP_OPEN_DEG;
+    } else if (!strcmp(sub, "close") && argc == 2) {
+      want = GRIP_CLOSED_DEG;
+    } else if ((!strcmp(sub, "width") || !strcmp(sub, "hold")) && argc == 3 && parseFloat(argv[2], mm)) {
+      if (!strcmp(sub, "hold")) mm -= GRIP_SQUEEZE_MM;
+      want = gripDegForGap(mm);
+    } else {
+      Serial.println(F("ERR usage: grip [open | close | width mm | hold mm]"));
+      return;
+    }
+    if (!requireActive()) return;
+    float got = arm.setTarget(GRIP_JOINT, want);
+    // Same "OK name -> deg" shape as 'move', so the simulator's slider follows.
+    Serial.printf("OK grip -> %.1f (jaw gap %.1f mm%s)\n", got, gripGapMm(got),
+                  got < g.pos ? ", closing slowly" : "");
+    return;
+  }
+
   if (!strcmp(cmd, "move") || !strcmp(cmd, "jog")) {
     float v;
     int j = argc == 3 ? parseJoint(argv[1]) : -1;
@@ -326,6 +360,11 @@ static void handleCommand(char* line) {
     int j = argc == 4 ? parseJoint(argv[1]) : -1;
     if (j < 0 || !parseFloat(argv[2], lo) || !parseFloat(argv[3], hi) || lo >= hi) {
       Serial.println(F("ERR usage: limit J min max"));
+      return;
+    }
+    if (j == GRIP_JOINT && (lo < GRIP_CLOSED_DEG || hi > GRIP_OPEN_DEG)) {
+      Serial.printf("ERR grip limits must stay within %.0f .. %.0f (closed .. open)\n",
+                    GRIP_CLOSED_DEG, GRIP_OPEN_DEG);
       return;
     }
     arm.cfg.j[j].minDeg = lo;

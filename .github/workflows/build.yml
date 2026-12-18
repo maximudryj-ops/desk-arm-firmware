@@ -1,0 +1,33 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+      - run: pip install platformio
+      - run: pio run
+
+  simulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the simulator from the same src/
+        run: g++ -std=gnu++17 -O2 -Wall -I sim/shim -I src src/*.cpp sim/host/sim_host.cpp -o arm_sim
+      - name: Gripper smoke test
+        run: |
+          printf 'wake\n#wait 6000\ngrip open\n#wait 1500\ngrip\ngrip close\n#wait 4000\ngrip\n' \
+            | timeout 30 ./arm_sim --no-telemetry | tee out.txt
+          grep -q "OK grip 35.0 deg, jaw gap 62.2 mm" out.txt
+          grep -q "OK grip 0.0 deg, jaw gap 1.0 mm" out.txt
