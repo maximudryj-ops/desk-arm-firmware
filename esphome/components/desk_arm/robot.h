@@ -43,6 +43,9 @@ class Robot {
   // --- Handheld controller. It is ignored unless controller mode is on.
   void setControllerMode(bool on);
   bool controllerMode() const { return padMode_; }
+  // The right stick tilts and rolls the wrist instead of driving the claw.
+  // The controller's wake button switches this while the arm is awake.
+  bool wristMode() const { return padWrist_; }
   void onPad(const Pad &pad);
   bool padConnected() const { return padAge_ < 1000; }
 
@@ -68,6 +71,9 @@ class Robot {
   void homingFailed(const char *why);
   void tickInputs();
   void tickPad();
+  void setWristMode(bool on);
+  Problem startHome();
+  bool raiseThenHome(Problem why);
   void writeOutputs();
   void baseIs(float deg);  // renumber the base
 
@@ -87,7 +93,10 @@ class Robot {
   Homing homing_ = Homing::Raise;
   float homingFrom_ = 0.0f;
 
-  bool padMode_ = false;
+  // Going home: straight there, or upright first if something is in the way.
+  enum class GoHome { No, Direct, Raise } goHome_ = GoHome::No;
+
+  bool padMode_ = false, padWrist_ = false;
   bool padBlocked_ = false;  // a stick move was cut short: centre the sticks first
   Pad pad_, padSeen_;
   uint32_t padAge_ = 1000000;  // ms since the last packet

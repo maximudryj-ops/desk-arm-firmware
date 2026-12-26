@@ -2,6 +2,7 @@
 #include <cmath>
 #include <stdarg.h>
 #include <stdio.h>
+#include <initializer_list>
 
 namespace deskarm {
 
@@ -23,7 +24,9 @@ const char *Robot::stateText() const {
     case State::Asleep: return "asleep";
     case State::Waking: return "waking";
     case State::Homing: return "homing";
-    case State::Active: return baseHomed_ ? "active" : "active, base not homed";
+    case State::Active:
+      if (!baseHomed_) return "active, base not homed";
+      return padMode_ && padWrist_ ? "active, right stick moves the wrist" : "active";
     case State::Resting: return "resting";
   }
   return "?";
@@ -45,9 +48,10 @@ void Robot::tick(float dt) {
   tickPad();
   motion.update(dt);
   Problem p = motion.takeProblem();
-  if (p != Problem::None) {
+  if (p != Problem::None && !(goHome_ == GoHome::Direct && raiseThenHome(p))) {
     say("Move stopped: %s", problemText(p));
     padBlocked_ = padMode_;
+    goHome_ = GoHome::No;
   }
 
   bool moving = motion.moving();
@@ -61,7 +65,11 @@ void Robot::tick(float dt) {
       say("At rest, still powered: no rest pose saved yet ('setrest')");
     }
   } else if (state_ == State::Active && wasMoving_ && !moving) {
-    say("DONE");
+    bool upright = goHome_ == GoHome::Raise;  // halfway home
+    goHome_ = GoHome::No;
+    if (!upright) say("DONE");
+    else if ((p = startHome()) != Problem::None) say("ERR refused: %s", problemText(p));
+    else moving = true;
   }
   wasMoving_ = moving;
   writeOutputs();
@@ -127,6 +135,7 @@ bool Robot::wake() {
   wakeStep_ = 0;
   wakeNext_ = now_;
   state_ = State::Waking;
+  setWristMode(false);
   say("OK waking from the %s pose", poseKnown_ ? "last" : "rest");
   return true;
 }
@@ -220,6 +229,7 @@ void Robot::tickHoming(bool pressed) {
 // Commands
 // ---------------------------------------------------------------------------
 bool Robot::ready(const char *what) {
+  goHome_ = GoHome::No;  // a new command replaces going home
   if (stopLatched_) say("ERR %s: stopped by the button, send 'wake' to go on", what);
   else if (state_ != State::Active) say("ERR %s: the arm is %s", what, stateText());
   else return true;
@@ -235,12 +245,32 @@ bool Robot::moveAll(const float deg[NUM_JOINTS]) {
   return p == Problem::None;
 }
 
-bool Robot::home() {
-  if (!ready("home")) return false;
+Problem Robot::startHome() {
   float q[NUM_JOINTS];
   for (int j = 0; j < NUM_JOINTS; j++) q[j] = motion.cal.j[j].homeDeg;
-  if (!moveAll(q)) return false;
+  if (!baseHomed_) q[BASE] = motion.js[BASE].target;
+  return motion.moveAll(q);
+}
+
+bool Robot::home() {
+  if (!ready("home")) return false;
+  goHome_ = GoHome::Direct;
+  Problem p = startHome();
+  if (p != Problem::None) return raiseThenHome(p);
   say("OK going home");
+  return true;
+}
+
+// The straight way home is blocked by the table or a fold: go upright first.
+bool Robot::raiseThenHome(Problem why) {
+  float up[NUM_JOINTS] = {motion.js[BASE].target, 0, 0, 0, 0, motion.js[GRIP].target};
+  goHome_ = GoHome::Raise;
+  if (motion.moveAll(up) != Problem::None) {
+    goHome_ = GoHome::No;
+    say("ERR refused: %s", problemText(why));
+    return false;
+  }
+  say("OK raising the arm, then going home");
   return true;
 }
 
@@ -255,6 +285,7 @@ bool Robot::rest() {
 }
 
 void Robot::stop() {
+  goHome_ = GoHome::No;
   motion.stop();
   if (state_ == State::Homing) homingFailed("stopped");
   if (state_ == State::Resting) state_ = State::Active;
@@ -311,8 +342,7 @@ void Robot::setControllerMode(bool on) {
   padMode_ = on;
   padSeen_ = pad_;  // a button already held doesn't count as a press
   motion.stick(0, 0);
-  motion.jogJoint(BASE, 0);
-  motion.jogJoint(GRIP, 0);
+  for (Joint j : {BASE, WPITCH, WROLL, GRIP}) motion.jogJoint(j, 0);
   say("Control: %s", on ? "handheld controller" : "Home Assistant");
 }
 
@@ -321,11 +351,22 @@ void Robot::onPad(const Pad &pad) {
   padAge_ = 0;
 }
 
+void Robot::setWristMode(bool on) {
+  if (on == padWrist_) return;
+  padWrist_ = on;
+  motion.stick(0, 0);
+  for (Joint j : {WPITCH, WROLL, GRIP}) motion.jogJoint(j, 0);
+  say(on ? "Right stick: wrist tilt and roll" : "Right stick: claw and forward/back");
+}
+
 void Robot::tickPad() {
   if (!padMode_) return;
   bool fresh = padAge_ < PAD_TIMEOUT_MS;
   if (fresh) {  // buttons act once, when they go down
-    if (pad_.wake && !padSeen_.wake) wake();
+    if (pad_.wake && !padSeen_.wake) {
+      if (state_ == State::Active && !stopLatched_) setWristMode(!padWrist_);
+      else wake();
+    }
     if (pad_.home && !padSeen_.home) home();
     if (pad_.rest && !padSeen_.rest) rest();
     padSeen_ = pad_;
@@ -335,8 +376,17 @@ void Robot::tickPad() {
   // Squared, so small stick movements are fine and full stick is fast.
   auto curve = [live](float v) { return live ? v * fabsf(v) : 0.0f; };
   motion.jogJoint(BASE, baseHomed_ ? -curve(pad_.leftX) : 0.0f);  // left = left
-  motion.jogJoint(GRIP, curve(pad_.rightX));                      // right = open
-  motion.stick(curve(pad_.rightY), curve(pad_.leftY));
+  float rightX = curve(pad_.rightX), rightY = curve(pad_.rightY), leftY = curve(pad_.leftY);
+  if (live && (pad_.leftX != 0 || rightX != 0 || rightY != 0 || leftY != 0)) goHome_ = GoHome::No;
+  if (padWrist_) {
+    motion.stick(0, leftY);
+    // Up/down needs the wrist to keep the claw's angle, so it goes first.
+    motion.jogJoint(WPITCH, leftY == 0.0f ? -rightY : 0.0f);  // up = claw tips up
+    motion.jogJoint(WROLL, rightX);                           // right = clockwise, seen from behind the claw
+  } else {
+    motion.jogJoint(GRIP, rightX);  // right = open
+    motion.stick(rightY, leftY);
+  }
 }
 
 // ---------------------------------------------------------------------------

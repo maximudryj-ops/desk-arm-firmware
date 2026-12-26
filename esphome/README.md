@@ -58,8 +58,8 @@ power switch. Type the commands in the **Command** box in Home Assistant.
 4. Move it with `jogus` to an angle you can measure, such as 45°, and send
    `cal span J 45`. If it moves the wrong way, send `cal flip J` first.
 5. Turn the base to the front with `jog base 5`, then `cal zero base`.
-6. Move to where the arm should wait and send `sethome`. For joystick use, a
-   good one is `goto 200 0 80 -90`. Until then, home is straight up.
+6. Home is in front of the arm with the claw pointing down, 200 mm out and
+   100 mm up. For another one, move there and send `sethome`.
 7. Move to a pose the arm holds without power and send `setrest`. Until then,
    **rest** keeps the motors on so the arm can't fall.
 8. Send `save`.
@@ -86,10 +86,11 @@ controller. Stop always works.
 | Left stick up/down | Claw straight up/down |
 | Right stick left/right | Close/open the claw |
 | Right stick up/down | Claw straight forward/back |
-| Buttons | Wake, home, rest |
+| Wake, home, rest buttons | As above |
+| Wake button while awake | The right stick now **rolls** (left/right) and **tilts** (up/down) the wrist. Press again to go back |
 
 The claw keeps its angle while the sticks move it, and stops at the edge of
-its reach. If the controller goes quiet for 0.3 s, the arm stops.
+its reach. **State** in Home Assistant shows when the right stick has the wrist. If the controller goes quiet for 0.3 s, the arm stops.
 
 ## Commands
 
