@@ -95,3 +95,14 @@ constexpr float GRIP_SQUEEZE_MM = 2.0f;
 // Jaw gap at the tips (mm) for a gripper angle, and the inverse.
 float gripGapMm(float deg);
 float gripDegForGap(float mm);
+
+// ---------------------------------------------------------------------------
+// Arm geometry for kinematics (mm), from the CAD handoff. sim/viewer.html has
+// the same numbers in its G table: keep the two in step.
+// ---------------------------------------------------------------------------
+constexpr float ARM_SHOULDER_Z = 85.0f;    // desk to shoulder axis
+constexpr float ARM_UPPER = 140.35f;       // shoulder axis to elbow axis
+constexpr float ARM_FORE = 113.0f;         // elbow axis to wrist pitch axis
+constexpr float ARM_ROLL_Y = 16.5f;        // wrist-roll axis sits this far to the side (+Y at yaw 0)
+constexpr float ARM_ROLL_FACE = 45.0f;     // wrist pitch axis to the roll horn face (ESTIMATE: measure)
+constexpr float ARM_GRIP_FROM_FACE = 74.0f;  // roll horn face to the middle of the jaws (claw.py)

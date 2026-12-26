@@ -1,3 +1,7 @@
 .pio/
 .vscode/
 sim/build/
+
+# ESPHome
+esphome/secrets.yaml
+esphome/.esphome/
