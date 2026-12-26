@@ -177,6 +177,8 @@ es.onmessage = (e) => {
   log(line, cls);
   const m = line.match(/^OK (\w+) -> (-?[\d.]+)(?: \(|$)/);
   if (m) { const j = HW.findIndex(h => h.name === m[1]); if (j >= 0) setSlider(j, +m[2]); }
+  const pct = line.match(/^OK speed (\d+)%/);
+  if (pct) document.getElementById('speed').value = pct[1];  // blank if it isn't in the list
   if (line === 'DONE') ang.forEach((v, j) => setSlider(j, v));
   if (line.startsWith('Control: ')) setPadMode(line.includes('handheld'));
 };

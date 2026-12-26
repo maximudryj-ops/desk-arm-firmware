@@ -15,18 +15,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <atomic>
 #include <chrono>
-#include <deque>
 #include <fstream>
-#include <iostream>
-#include <mutex>
 #include <string>
-#include <thread>
 #include "console.h"
 
+// No std::thread here: some Windows g++ builds don't have it.
 #ifdef _WIN32
-extern "C" __declspec(dllimport) unsigned int __stdcall timeBeginPeriod(unsigned int);
+#include <windows.h>  // after console.h: it redefines words such as "near"
+#include <mmsystem.h>
+#else
+#include <poll.h>
+#include <unistd.h>
 #endif
 
 using namespace deskarm;
@@ -67,21 +67,34 @@ struct SimHardware : Hardware {
   void log(const char *line) override { puts(line); }
 };
 
-static std::mutex gLock;
-static std::deque<std::string> gLines;
-static std::atomic<bool> gDone{false};
+static void sleepMs(int ms) {
+#ifdef _WIN32
+  Sleep(ms);
+#else
+  usleep(ms * 1000);
+#endif
+}
 
-static void readInput() {
-  std::string line;
-  while (std::getline(std::cin, line)) {
-    if (line.rfind("#wait", 0) == 0) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(atol(line.c_str() + 5)));
-      continue;
-    }
-    std::lock_guard<std::mutex> guard(gLock);
-    gLines.push_back(line);
+// Adds whatever has arrived on stdin to 'text', without waiting for more.
+// False once stdin is closed.
+static bool readInput(std::string &text) {
+  char buf[4096];
+#ifdef _WIN32
+  HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+  DWORD ready = 0, got = 0;
+  if (GetFileType(in) == FILE_TYPE_PIPE) {
+    if (!PeekNamedPipe(in, nullptr, 0, nullptr, &ready, nullptr)) return false;
+    if (ready == 0) return true;
   }
-  gDone = true;
+  if (!ReadFile(in, buf, sizeof buf, &got, nullptr) || got == 0) return false;
+#else
+  pollfd in{0, POLLIN, 0};
+  if (poll(&in, 1, 0) <= 0) return true;
+  ssize_t got = read(0, buf, sizeof buf);
+  if (got <= 0) return false;
+#endif
+  text.append(buf, got);
+  return true;
 }
 
 static void handle(Robot &robot, SimHardware &hw, const std::string &line) {
@@ -110,23 +123,35 @@ int main(int argc, char **argv) {
   SimHardware hw;
   Robot robot(hw);
   robot.begin();
-  std::thread(readInput).detach();
 
-  auto start = std::chrono::steady_clock::now(), next = start;
-  for (uint32_t tick = 1, idle = 0; idle < 50; tick++) {  // half a second after the input ends
-    next += std::chrono::milliseconds(TICK_MS);
-    std::this_thread::sleep_until(next);
-    {
-      std::lock_guard<std::mutex> guard(gLock);
-      for (; !gLines.empty(); gLines.pop_front())
-        if (!gLines.front().empty()) handle(robot, hw, gLines.front());
+  std::string input;
+  bool open = true;
+  uint32_t now = 0, waitUntil = 0, idle = 0;  // ms
+  auto start = std::chrono::steady_clock::now();
+  while (idle < 500) {  // stops half a second after the last command
+    now += TICK_MS;
+    using std::chrono::milliseconds;
+    auto early = std::chrono::duration_cast<milliseconds>(start + milliseconds(now) - std::chrono::steady_clock::now());
+    if (early.count() > 0) sleepMs((int) early.count());
+
+    if (open && !readInput(input)) {
+      open = false;
+      input += '\n';  // the last line may not have one
     }
+    for (size_t end; now >= waitUntil && (end = input.find('\n')) != std::string::npos;) {
+      std::string line = input.substr(0, end);
+      input.erase(0, end + 1);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.compare(0, 5, "#wait") == 0) waitUntil = now + atol(line.c_str() + 5);
+      else if (!line.empty()) handle(robot, hw, line);
+    }
+
     robot.tick(TICK_MS / 1000.0f);
-    if (telemetry && tick % 2 == 0)
-      printf("@P %u %.2f %d %d %.1f %.1f %.1f %.1f %.1f\n", tick * TICK_MS, hw.turret, hw.power, hw.baseSwitch(),
+    if (telemetry && now % 20 == 0)
+      printf("@P %u %.2f %d %d %.1f %.1f %.1f %.1f %.1f\n", (unsigned) now, hw.turret, hw.power, hw.baseSwitch(),
              hw.us[1], hw.us[2], hw.us[3], hw.us[4], hw.us[5]);
     fflush(stdout);
-    idle = gDone ? idle + 1 : 0;
+    idle = !open && input.empty() && now >= waitUntil ? idle + TICK_MS : 0;
   }
   return 0;
 }

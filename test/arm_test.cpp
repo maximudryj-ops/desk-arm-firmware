@@ -1,6 +1,6 @@
 // Tests for the arm code, run on a PC against a pretend arm. From the repo root:
 //   C=esphome/components/desk_arm
-//   g++ -std=gnu++20 -O2 -Wall -I $C test/arm_test.cpp $C/{config,kinematics,motion,robot,console}.cpp -o arm_test && ./arm_test
+//   g++ -std=gnu++17 -O2 -Wall -I $C test/arm_test.cpp $C/{config,kinematics,motion,robot,console}.cpp -o arm_test && ./arm_test
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

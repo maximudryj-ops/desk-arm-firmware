@@ -1,149 +1,134 @@
-# Desk arm on ESPHome + handheld controller
-
-This folder turns the desk arm into an ESPHome device that shows up in Home
-Assistant, and adds a handheld controller (its own ESP32 with two joysticks
-and three buttons) that drives the arm directly.
+# Setting up and using the arm
 
 ```
- Home Assistant  <--Wi-Fi (ESPHome API)-->  arm ESP32  <--ESP-NOW--  controller ESP32
-   buttons, sliders,                         PCA9685 +                 2 sticks,
-   "Controller mode" switch                  6 servos                  3 buttons
+Home Assistant  <-- Wi-Fi -->  arm ESP32  <-- ESP-NOW --  controller ESP32
+buttons, sliders,              stepper base,              2 sticks,
+Controller mode switch         5 servos                   3 buttons
 ```
-
-**Two modes**, picked with the **Controller mode** switch in Home Assistant:
-
-| Controller mode | Who drives the arm | Ignored |
-| --- | --- | --- |
-| off | Home Assistant buttons and sliders | the controller |
-| on | the handheld controller | Home Assistant buttons and sliders |
-
-**Stop** in Home Assistant works in both modes.
-
-The original USB/serial firmware in `../src` is unchanged and still useful
-for calibration (see [Calibration](#calibration)).
-
-## Files
-
-| File | What it is |
-| --- | --- |
-| `desk-arm.yaml` | ESPHome config for the arm's ESP32: Wi-Fi, Home Assistant entities, controller link |
-| `handheld-controller.yaml` | ESPHome config for the controller's ESP32: sticks, buttons, sending to the arm |
-| `components/desk_arm/` | The arm code as an ESPHome component. `desk_arm.h/.cpp` are new; the rest are copies of `../src` |
-| `secrets.example.yaml` | Template for `secrets.yaml` (Wi-Fi and keys). `secrets.yaml` is git-ignored: this repo is public |
-| `ha-dashboard-section.yaml` | Dashboard section with the arm's buttons, switch and sliders, to paste into a Home Assistant dashboard |
-| `sync-core.sh` | Copies the shared arm code from `../src` into the component |
-
-## Controls
-
-| Input | What it does |
-| --- | --- |
-| Wake button | Energize the servos one by one, then go to the home pose |
-| Home button | Go to the home pose |
-| Rest button | Go to the rest pose, then let the servos go limp |
-| Left stick left/right | Turn the turret (base) left/right |
-| Left stick up/down | Move the claw straight up/down |
-| Right stick left/right | Close/open the claw (closing is always slow) |
-| Right stick up/down | Move the claw straight forward/back |
-
-"Straight" means the shoulder, elbow and wrist pitch move together (inverse
-kinematics, `kinematics.cpp`) so the jaws travel in a line instead of an arc,
-and the claw keeps its angle. At the edge of the reach or a joint limit the
-arm simply stops moving that way. With today's ±45° shoulder/elbow/wrist
-limits the straight-line range is small; widening the limits in
-`config.cpp` (after checking for clashes in CAD) gives it more room.
-
-Stick speed scales with how far you push it (squared, for fine control near
-center) and with the **Speed** slider in Home Assistant.
-
-If the controller goes quiet for 0.3 s (switched off, out of range) the arm
-stops.
-
-## Home Assistant entities (arm)
-
-| Entity | Type | Notes |
-| --- | --- | --- |
-| Controller mode | switch | Remembered across reboots |
-| Wake, Home, Rest, Stop | buttons | Ignored in controller mode, except Stop |
-| Base, Shoulder, Elbow, Wrist pitch, Wrist roll, Claw | number sliders (°) | Show the current target; setting one moves that joint |
-| Speed | number (%) | 5-100, scales speed and acceleration |
-| State | text | asleep / waking / active / resting |
-| Controller connected | binary sensor | On while packets arrive from the controller |
-
-## Setup
-
-1. Copy `secrets.example.yaml` to `secrets.yaml` and fill it in. If you use
-   ESPHome Device Builder, put these files in its config folder (or merge the
-   keys into the `secrets.yaml` it already has).
-2. Flash `desk-arm.yaml` to the arm's ESP32 and `handheld-controller.yaml` to
-   the controller's ESP32 (first time over USB, then over Wi-Fi).
-3. Each device prints its MAC address in its log at boot ("MAC Address").
-   Put the controller's in `controller_mac` in `desk-arm.yaml`, and the arm's
-   in `arm_mac` in `handheld-controller.yaml`, then flash both again.
-   ESP-NOW only accepts packets from addresses listed there.
-4. Add both devices in Home Assistant (Settings > Devices > ESPHome; they are
-   usually discovered automatically). Put the arm's entities on a dashboard.
-5. If a stick drifts at rest, adjust `center` in the `joystick_position`
-   filter (the sensors in Home Assistant should read 0 % when untouched).
-
-Both boards must join the **same Wi-Fi network**: ESP-NOW has to use the
-channel the router picked, and being on the same network takes care of that.
 
 ## Wiring
 
-Arm (unchanged): PCA9685 on SDA 21 / SCL 22, servos on channels 0-5
-(base, shoulder, elbow, wrist pitch, wrist roll, claw). See `../src/config.h`.
+**Arm** (pins are set in `desk-arm.yaml`)
 
-Controller: `handheld-controller.yaml` is the existing "handheld-controller"
-device's config with the arm link added, so its joystick sensors still show in
-Home Assistant.
-
-| Part | Pin |
+| ESP32 pin | Goes to |
 | --- | --- |
-| Left stick X / Y | GPIO32 / GPIO33 |
-| Right stick X / Y | GPIO34 / GPIO35 |
-| Wake / Home / Rest button | GPIO25 / GPIO26 / GPIO27 (placeholders: set `wake_pin` etc. at the top of the file to your wiring), other leg to GND |
-| Stick modules | +5V pin to **3V3** (not 5 V), GND to GND |
+| 21, 22 | PCA9685 SDA, SCL (its VCC to 3V3) |
+| 25, 26, 33 | TMC2209 STEP, DIR, EN |
+| 32 | Base switch, NC contact; the switch's C contact to GND |
+| 27 | Stop button, normally open, other side to GND |
 
-Only GPIO32-39 work for the sticks while Wi-Fi is on (the ESP32's second ADC
-is used by Wi-Fi).
+Servos on the PCA9685: 1 shoulder, 2 elbow, 3 wrist pitch, 4 wrist roll,
+5 claw. Output 0 stays empty. All grounds are joined.
 
-## How to change things
+**Controller** (`handheld-controller.yaml`)
 
-| I want to... | Edit |
+| ESP32 pin | Goes to |
 | --- | --- |
-| Reverse a stick direction | add or remove `multiply: -1` on that sensor in `handheld-controller.yaml` (or flip the `PAD_*_SIGN` values in `components/desk_arm/desk_arm.h`) |
-| Change the dead zone or stick calibration | `deadzone`, `minimum`, `center`, `maximum` in the `joystick_position` filter in `handheld-controller.yaml` |
-| Use other controller pins | the sensor `pin:` lines and the button pin substitutions in `handheld-controller.yaml` |
-| Change straight-line stick speed | `PAD_LINEAR_SPEED` in `components/desk_arm/desk_arm.h` |
-| Change turret/claw stick speed | that joint's `vel`/`acc` in `../src/config.cpp`, then run `sync-core.sh` |
-| Change which stick does what | `service_controller_()` in `components/desk_arm/desk_arm.cpp` |
-| Change the lowest height the sticks allow | `PAD_MIN_Z` in `components/desk_arm/desk_arm.h` |
-| Add a button or slider in Home Assistant | a `button:` / `number:` entry in `desk-arm.yaml` calling a method of `DeskArm` (see `desk_arm.h`) |
-| Change joint limits, home or rest poses | `../src/config.cpp`, then run `sync-core.sh` (and update the slider ranges in `desk-arm.yaml`) |
-| Change the controller's packet | the `interval:` lambda in `handheld-controller.yaml` **and** `on_controller_packet()` in `desk_arm.cpp`, together |
+| 32, 33 | Left stick X, Y |
+| 34, 35 | Right stick X, Y |
+| 25, 26, 27 | Wake, home, rest buttons to GND. Placeholders: set yours at the top of the file |
 
-**Shared code:** `arm.*`, `config.*`, `kinematics.*` and `storage.*` in
-`components/desk_arm/` are copies of the files in `../src` (ESPHome only
-builds files inside the component's own folder). Edit them in `../src`, then
-run `./sync-core.sh`. The CI build fails if the copies drift apart.
+Power the stick modules from **3V3**, not 5 V.
 
-## Calibration
+## Install
 
-The ESPHome build reads the calibration that the USB firmware's `save`
-command stores in flash (servo zero, direction, limits, home and rest). To
-calibrate: flash the USB firmware from `../src`, run the `cal` commands over
-serial and `save`, then flash ESPHome again. If no saved calibration is found
-(the log says "compiled defaults"), the defaults in `config.cpp` are used.
+1. Copy `secrets.example.yaml` to `secrets.yaml` and fill it in. Never commit it.
+2. Flash `desk-arm.yaml` and `handheld-controller.yaml`, by USB the first time.
+3. Each board prints its MAC address in its log. Put the controller's in
+   `desk-arm.yaml` (`controller_mac`) and the arm's in
+   `handheld-controller.yaml` (`arm_mac`), then flash both again.
+4. Add both devices in Home Assistant. `ha-dashboard-section.yaml` is a ready
+   dashboard section for the arm.
 
-## Controller packet
+Both boards must be on the same Wi-Fi network.
 
-The controller sends 8 bytes to the arm every 50 ms:
+## First power-up and calibration
 
-| Byte | Meaning |
+Servos can't report their angle, so each one jumps to its rest pose when it
+gets power. Do the first run with **the servo horns off** and a hand on the
+power switch. Type the commands in the **Command** box in Home Assistant.
+
+1. Set both voltage converters with a meter before connecting any servo, and
+   the TMC2209 current to about 1 A.
+2. Point the base roughly forward and send `wake`. The servos switch on one by
+   one, then the base turns counter-clockwise until it finds its switch. If it
+   turns clockwise, send `cal flip base`.
+3. For each servo: use `jogus J 1500` and nearby numbers to bring the joint to
+   0° (straight up; claw closed to 1 mm), fit the horn, and send `cal zero J`.
+4. Move it with `jogus` to an angle you can measure, such as 45°, and send
+   `cal span J 45`. If it moves the wrong way, send `cal flip J` first.
+5. Turn the base to the front with `jog base 5`, then `cal zero base`.
+6. Move to where the arm should wait and send `sethome`. For joystick use, a
+   good one is `goto 200 0 80 -90`. Until then, home is straight up.
+7. Move to a pose the arm holds without power and send `setrest`. Until then,
+   **rest** keeps the motors on so the arm can't fall.
+8. Send `save`.
+
+`jogus` skips the joint limits, so use small steps with it.
+
+## Everyday use
+
+- **Before power-up**, leave the base pointing roughly forward, and the arm in
+  its rest pose. The base can turn almost a full circle to find its switch.
+- **Wake** powers up, homes the base and goes home. **Rest** parks the arm.
+- **Stop** in Home Assistant brakes and holds. The **stop button** on the arm
+  does the same and stays on: release it, then wake.
+- Neither one cuts the power. Use the power switch for that.
+- If the base switch is unplugged or stuck, the other joints still work and
+  the base stays still. Fix it, then send `homebase`.
+
+**Controller mode** picks who drives: off is Home Assistant, on is the
+controller. Stop always works.
+
+| Controller | What it does |
 | --- | --- |
-| 0, 1 | `'D'`, `'A'` |
-| 2 | version, 1 |
-| 3-6 | left X, left Y, right X, right Y: the controller's joystick sensors (%), signed, -100..100, right/up positive |
-| 7 | buttons: bit 0 wake, bit 1 home, bit 2 rest (1 = held) |
+| Left stick left/right | Turn the base |
+| Left stick up/down | Claw straight up/down |
+| Right stick left/right | Close/open the claw |
+| Right stick up/down | Claw straight forward/back |
+| Buttons | Wake, home, rest |
 
-The arm acts on a button when it goes down, not while it is held.
+The claw keeps its angle while the sticks move it, and stops at the edge of
+its reach. If the controller goes quiet for 0.3 s, the arm stops.
+
+## Commands
+
+Joints: `base shoulder elbow wpitch wroll grip`. Answers start with `OK` or
+`ERR`, and `DONE` means a move has finished. They show in **Message**; longer
+ones are in the device's log.
+
+| Command | What it does |
+| --- | --- |
+| `wake`, `home`, `rest`, `stop` | As above |
+| `release` | Motors off now. **The arm may fall** |
+| `homebase` | Find the base position again |
+| `move J deg`, `jog J delta` | Move one joint to an angle, or by an amount |
+| `moveall a b c d e f` | Move all joints together; `*` keeps one where it is |
+| `goto x y z [pitch]` | Put the jaws at a point (mm). Pitch 0 is level, -90 is straight down |
+| `line x y z [pitch]` | The same, in a straight line |
+| `grip open`, `grip close`, `grip width mm` | Move the claw |
+| `grip hold mm` | Close on an object that wide with a light squeeze |
+| `speed pct` | 5 to 100; starts at 50 |
+| `where`, `status`, `cal` | Jaw position, joints, calibration |
+| `jogus J us`, `cal zero J`, `cal span J deg`, `cal flip J` | Calibrate |
+| `limit J min max` | Narrow a joint's range (it can't go past the design limits) |
+| `sethome`, `setrest` | Store the current pose |
+| `save`, `load`, `defaults` | Calibration in flash |
+
+x is forward, y is left and z is up, measured from the table under the middle
+of the base. With the claw straight down, the arm reaches the table about 130
+to 250 mm out.
+
+Home Assistant automations can call `esphome.desk_arm_move_jaws` with x, y, z,
+pitch and straight.
+
+## Changing things
+
+| To change | Edit |
+| --- | --- |
+| Limits, sizes, speeds | `components/desk_arm/config.cpp` and `config.h`; slider ranges in `desk-arm.yaml`; the same numbers in `sim/viewer.html` |
+| Pins | `desk-arm.yaml` or `handheld-controller.yaml` |
+| A stick that reads backwards | Add or remove `multiply: -1` on it in `handheld-controller.yaml` |
+| Stick centre or dead zone | `joystick_position` in `handheld-controller.yaml` |
+| What a stick does | `tickPad()` in `components/desk_arm/robot.cpp` |
+| What the controller sends | `handheld-controller.yaml` and `on_controller_packet()` in `components/desk_arm/desk_arm.cpp`, together |
