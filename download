@@ -1,0 +1,6 @@
+sim/build/
+arm_test
+__pycache__/
+esphome/.esphome/
+esphome/secrets.yaml
+esphome/.gitignore

@@ -1,0 +1,49 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # The arm code against a pretend arm: limits, homing, moves, controller.
+  tests:
+    runs-on: ubuntu-latest
+    env:
+      CORE: esphome/components/desk_arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Arm tests
+        run: |
+          g++ -std=gnu++20 -O2 -Wall -Werror -I $CORE test/arm_test.cpp \
+            $CORE/{config,kinematics,motion,robot,console}.cpp -o arm_test
+          ./arm_test
+      - name: Simulator builds and answers
+        run: |
+          python3 sim/run_sim.py --build
+          printf 'wake\n#wait 26000\ngoto 200 0 60 -90\n#wait 9000\nwhere\ngoto 200 0 2 -90\n' \
+            | timeout 60 sim/build/arm_sim --no-telemetry | tee out.txt
+          grep -q "OK base homed" out.txt
+          grep -q "OK at x 200.0 y 0.0 z 60.0 pitch -90.0" out.txt
+          grep -q "the arm would touch the table" out.txt
+
+  # The real firmware for both ESP32 boards.
+  esphome:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [desk-arm, handheld-controller]
+    defaults:
+      run:
+        working-directory: esphome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install esphome
+      - name: Dummy secrets for the build
+        run: |
+          sed 's#"base64-key-from-esphome.io/components/api"#"MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI="#' \
+            secrets.example.yaml > secrets.yaml
+      - run: esphome compile ${{ matrix.device }}.yaml

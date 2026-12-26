@@ -1,200 +1,134 @@
-# Desk arm firmware (ESP32 + PCA9685)
+# Setting up and using the arm
 
-Firmware core for the 6-servo desk arm: per-joint calibration saved to flash,
-soft limits, speed- and acceleration-limited moves, staggered power-up,
-e-stop, a serial command interface, and kinematics (`goto x y z`). The
-kinematics are only as accurate as the calibration and the arm measurements.
+```
+Home Assistant  <-- Wi-Fi -->  arm ESP32  <-- ESP-NOW --  controller ESP32
+buttons, sliders,              stepper base,              2 sticks,
+Controller mode switch         5 servos                   3 buttons
+```
 
 ## Wiring
 
-| From | To |
+**Arm** (pins are set in `desk-arm.yaml`)
+
+| ESP32 pin | Goes to |
 | --- | --- |
-| ESP32 GPIO 21 | PCA9685 SDA |
-| ESP32 GPIO 22 | PCA9685 SCL |
-| ESP32 3V3 | PCA9685 VCC (logic) |
-| ESP32 GND | PCA9685 GND, and the common ground of both buck converters |
-| 6 V rail | PCA9685 V+ |
-| 7.4 V rail (optional) | shoulder DS3235 red lead only. Its channel on the PCA9685 carries signal and ground only |
+| 21, 22 | PCA9685 SDA, SCL (its VCC to 3V3) |
+| 25, 26, 33 | TMC2209 STEP, DIR, EN |
+| 32 | Base switch, NC contact; the switch's C contact to GND |
+| 27 | Stop button, normally open, other side to GND |
 
-Channels: 0 yaw, 1 shoulder, 2 elbow, 3 wrist pitch, 4 wrist roll, 5 gripper.
-Optional e-stop button: set `ESTOP_PIN` in `src/config.h` (for example 27)
-and wire a normally-open button from that pin to GND.
+Servos on the PCA9685: 1 shoulder, 2 elbow, 3 wrist pitch, 4 wrist roll,
+5 claw. Output 0 stays empty. All grounds are joined.
 
-## Build and flash
+**Controller** (`handheld-controller.yaml`)
 
-Python 3.12, git and PlatformIO Core are installed. The project folder path is
-too long for Windows, so the build files go to a short folder instead:
+| ESP32 pin | Goes to |
+| --- | --- |
+| 32, 33 | Left stick X, Y |
+| 34, 35 | Right stick X, Y |
+| 25, 26, 27 | Wake, home, rest buttons to GND. Placeholders: set yours at the top of the file |
 
-```powershell
-$env:PLATFORMIO_WORKSPACE_DIR = "$env:USERPROFILE\.pio-deskarm"
-& "$env:APPDATA\Python\Python312\Scripts\pio.exe" run -t upload
-& "$env:APPDATA\Python\Python312\Scripts\pio.exe" device monitor
-```
+Power the stick modules from **3V3**, not 5 V.
 
-Serial runs at 115200 baud. Type `help`.
+## Install
 
-## Simulator
+1. Copy `secrets.example.yaml` to `secrets.yaml` and fill it in. Never commit it.
+2. Flash `desk-arm.yaml` and `handheld-controller.yaml`, by USB the first time.
+3. Each board prints its MAC address in its log. Put the controller's in
+   `desk-arm.yaml` (`controller_mac`) and the arm's in
+   `handheld-controller.yaml` (`arm_mac`), then flash both again.
+4. Add both devices in Home Assistant. `ha-dashboard-section.yaml` is a ready
+   dashboard section for the arm.
 
-`sim/` runs the real firmware (`src/*.cpp`, unchanged) on the PC and shows the
-arm in 3D in the browser:
+Both boards must be on the same Wi-Fi network.
 
-```powershell
-& "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" sim\run_sim.py
-```
+## First power-up and calibration
 
-It rebuilds automatically when the firmware changes (needs g++, installed via
-`winget install BrechtSanders.WinLibs.POSIX.UCRT`), then opens
-http://127.0.0.1:8765. You get the same serial commands, buttons and sliders,
-and a "reset board" button. Saved calibration survives a reset, as on the
-real board; it is stored in `sim/build/`.
+Servos can't report their angle, so each one jumps to its rest pose when it
+gets power. Do the first run with **the servo horns off** and a hand on the
+power switch. Type the commands in the **Command** box in Home Assistant.
 
-How it works:
-- `sim/shim/` replaces only the hardware layer (Arduino, I2C, PCA9685,
-  flash). `sim/host/sim_host.cpp` connects the firmware's Serial to the
-  terminal and reports the pulse on every channel 50 times a second.
-- `sim/viewer.html` turns those pulses into servo motion. The `HW` table at
-  the top of its script describes the physical servos: travel, speed,
-  direction and horn offset. Change it to rehearse calibration, for example
-  with a reversed servo or a horn fitted one spline off. The dropdown switches
-  the shoulder and elbow between 270° and 180° units.
-- Warnings: arm below the desk, pitch joints beyond the ±45° CAD check, servo
-  at its end stop, and how far each servo jumps when it is powered.
+1. Set both voltage converters with a meter before connecting any servo, and
+   the TMC2209 current to about 1 A.
+2. Point the base roughly forward and send `wake`. The servos switch on one by
+   one, then the base turns counter-clockwise until it finds its switch. If it
+   turns clockwise, send `cal flip base`.
+3. For each servo: use `jogus J 1500` and nearby numbers to bring the joint to
+   0° (straight up; claw closed to 1 mm), fit the horn, and send `cal zero J`.
+4. Move it with `jogus` to an angle you can measure, such as 45°, and send
+   `cal span J 45`. If it moves the wrong way, send `cal flip J` first.
+5. Turn the base to the front with `jog base 5`, then `cal zero base`.
+6. Move to where the arm should wait and send `sethome`. For joystick use, a
+   good one is `goto 200 0 80 -90`. Until then, home is straight up.
+7. Move to a pose the arm holds without power and send `setrest`. Until then,
+   **rest** keeps the motors on so the arm can't fall.
+8. Send `save`.
 
-Not modelled: gravity (a limp joint stays put), torque, stall current, I2C
-timing, and collisions between the arm's own parts. The gripper tip length
-(about 470 mm from the desk) is an estimate.
+`jogus` skips the joint limits, so use small steps with it.
 
-For scripted tests, pipe commands into the program. `#wait ms` pauses between
-commands:
+## Everyday use
 
-```powershell
-Get-Content my_test.txt | .\sim\build\arm_sim.exe --no-telemetry
-```
+- **Before power-up**, leave the base pointing roughly forward, and the arm in
+  its rest pose. The base can turn almost a full circle to find its switch.
+- **Wake** powers up, homes the base and goes home. **Rest** parks the arm.
+- **Stop** in Home Assistant brakes and holds. The **stop button** on the arm
+  does the same and stays on: release it, then wake.
+- Neither one cuts the power. Use the power switch for that.
+- If the base switch is unplugged or stuck, the other joints still work and
+  the base stays still. Fix it, then send `homebase`.
 
-## How power-up works
+**Controller mode** picks who drives: off is Home Assistant, on is the
+controller. Stop always works.
 
-Hobby servos don't report their position, so the first pulse makes a servo
-jump to wherever that pulse says. The firmware keeps the jump small:
+| Controller | What it does |
+| --- | --- |
+| Left stick left/right | Turn the base |
+| Left stick up/down | Claw straight up/down |
+| Right stick left/right | Close/open the claw |
+| Right stick up/down | Claw straight forward/back |
+| Buttons | Wake, home, rest |
 
-1. At boot every servo is limp (no pulses).
-2. `wake` energizes the joints one at a time, 0.6 s apart, from the gripper
-   down to the yaw. Each joint starts at its **rest pose**, which should match
-   where the arm sits when it's unpowered.
-3. Then the arm moves slowly to the home pose.
-4. `rest` moves back to the rest pose and releases the servos.
-
-Speed starts at 50 %. Shoulder and elbow have the lowest speed and
-acceleration limits.
-
-## First bring-up (do this with the horns OFF)
-
-1. Set both buck converters with a meter before plugging in any servo.
-2. Flash, open the monitor, check that the PCA9685 is found, then send `wake`.
-   With default calibration, every servo goes to about 1500 us.
-3. For each joint:
-   1. Use `jogus J us` to move the servo until the joint would sit at 0 deg
-      (the straight-up CAD pose), then fit the horn or link there. Send
-      `cal zero J`.
-   2. Use `jogus` to move it to a known angle you can measure, for example
-      45 deg, then send `cal span J 45`. This measures the servo's real
-      us-per-degree, so 180-degree and 270-degree servos both work. If
-      positive went the wrong way, send `cal flip J`.
-   3. Check it: `move J 20`, `move J -20`, `move J 0`.
-   4. Set safe limits with `limit J min max`. The CAD clash checks only cover
-      plus or minus 45 deg on the pitch joints.
-4. Find a supported rest pose, move the arm there, send `setrest`, then `save`.
-
-Sign convention: yaw is counter-clockwise seen from above. Shoulder, elbow and
-wrist pitch tip the arm toward +X. The gripper is positive = open.
+The claw keeps its angle while the sticks move it, and stops at the edge of
+its reach. If the controller goes quiet for 0.3 s, the arm stops.
 
 ## Commands
 
+Joints: `base shoulder elbow wpitch wroll grip`. Answers start with `OK` or
+`ERR`, and `DONE` means a move has finished. They show in **Message**; longer
+ones are in the device's log.
+
 | Command | What it does |
 | --- | --- |
-| `wake` / `home` / `rest` | power up, go home, park and go limp |
-| `stop` | freeze where it is |
-| `estop` / `clear` | latched stop, then un-latch it |
-| `release` | go limp now (the arm may fall) |
-| `move J deg`, `jog J delta` | move one joint |
-| `moveall a b c d e f` | coordinated move, `*` keeps a joint |
-| `speed pct` | 5-100 % |
-| `grip open`, `grip close` | open fully, close slowly to a 1 mm gap |
-| `grip width mm` | set the jaw gap at the tips (1-62 mm) |
-| `grip hold mm` | close slowly on an object that wide, aiming 2 mm tighter for a light squeeze |
-| `grip` | gripper angle and jaw gap |
-| `where` | position of the middle of the jaws (mm) and the claw pitch |
-| `goto x y z [pitch]` | move the jaws there; leave out pitch to get the closest one that fits |
-| `status`, `cal` | current state, calibration table |
-| `jogus J us` | raw pulse, ignores soft limits (calibration only) |
-| `cal zero J`, `cal span J deg`, `cal flip J` | calibrate |
-| `limit J min max`, `sethome J deg`, `setrest [J deg]` | limits and poses |
-| `save`, `load`, `defaults` | flash storage |
+| `wake`, `home`, `rest`, `stop` | As above |
+| `release` | Motors off now. **The arm may fall** |
+| `homebase` | Find the base position again |
+| `move J deg`, `jog J delta` | Move one joint to an angle, or by an amount |
+| `moveall a b c d e f` | Move all joints together; `*` keeps one where it is |
+| `goto x y z [pitch]` | Put the jaws at a point (mm). Pitch 0 is level, -90 is straight down |
+| `line x y z [pitch]` | The same, in a straight line |
+| `grip open`, `grip close`, `grip width mm` | Move the claw |
+| `grip hold mm` | Close on an object that wide with a light squeeze |
+| `speed pct` | 5 to 100; starts at 50 |
+| `where`, `status`, `cal` | Jaw position, joints, calibration |
+| `jogus J us`, `cal zero J`, `cal span J deg`, `cal flip J` | Calibrate |
+| `limit J min max` | Narrow a joint's range (it can't go past the design limits) |
+| `sethome`, `setrest` | Store the current pose |
+| `save`, `load`, `defaults` | Calibration in flash |
 
-Joints can be `0`-`5` or `yaw shoulder elbow wpitch wroll grip`. Replies start
-with `OK` or `ERR`. `DONE` is printed when a move finishes, so a PC program
-can drive the arm later.
+x is forward, y is left and z is up, measured from the table under the middle
+of the base. With the claw straight down, the arm reaches the table about 130
+to 250 mm out.
 
-## Gripper
+Home Assistant automations can call `esphome.desk_arm_move_jaws` with x, y, z,
+pitch and straight.
 
-The claw from `cad/claw.py` is on PCA9685 channel 5 (MG90S). Its horn turns
-finger A directly, so the gripper angle is the finger angle: 0 deg = jaws 1 mm
-apart, 35 deg = fully open (62 mm at the tips). These numbers live in
-`src/config.h` (`GRIP_CLOSED_DEG`, `GRIP_OPEN_DEG`, jaw geometry) and in
-`sim/viewer.html` (`GRIP`, `CLAW`, `jawGapMm`); keep the two in step if the
-CAD changes.
+## Changing things
 
-- The gripper is never driven past 0 deg (the jaws would push into each other
-  and stall the servo) or past 35 deg, whatever the soft limits in flash say.
-  `limit grip` refuses values outside 0-35.
-- Every closing move runs at 15 deg/s or less (`GRIP_CLOSE_VEL`), whichever
-  command caused it. Opening uses the normal speed.
-- Holding an object means the servo keeps pushing (the gears don't lock).
-  Use `grip hold W` with the object's width rather than `grip close`, so the
-  servo only pushes a few degrees past contact. `GRIP_SQUEEZE_MM` sets how
-  hard.
-- With the horn off, find the closed position with `jogus grip us`, fit finger
-  A with the jaws 1 mm apart, then `cal zero grip`. Open to the CAD stop and
-  `cal span grip 35`.
-
-## Kinematics
-
-`src/kinematics.cpp` turns joint angles into the position of the middle of
-the jaws (forward) and back (inverse). Coordinates are in mm from the desk
-directly under the yaw axis: +Z up, +X where the arm leans at positive
-shoulder angles with yaw 0. Pitch is the claw's angle above horizontal: 0 =
-level, pointing away from the base, -90 = straight down.
-
-- `where` prints the current position and pitch. The simulator shows the same
-  numbers above the 3D view.
-- `goto x y z pitch` moves yaw, shoulder, elbow and wrist pitch together so the
-  jaws end up there. Wrist roll and the gripper stay where they are. Without a
-  pitch it keeps the current claw angle if it can, otherwise it uses the
-  closest angle that fits.
-- It only picks angles inside each joint's soft limits, and says whether a
-  point is out of reach or only needs a joint past its limits.
-- The jaws move in a curve, not a straight line: each joint simply turns to
-  its new angle.
-- Geometry is the `ARM_*` numbers in `src/config.h`, the same as the `G`
-  table in `sim/viewer.html`. The wrist-to-roll-horn distance
-  (`ARM_ROLL_FACE`, 45 mm) is still an estimate: measure it, or `goto` lands
-  off by the error.
-
-With the default ±45° limits on shoulder, elbow and wrist pitch, the jaws can
-only reach a narrow band: about 375-425 mm above the desk close to the base,
-down to about 125 mm at 300 mm out, and nothing past about 330 mm. The claw
-can't point lower than 45° down, and the desk itself is out of reach. `goto` works
-anywhere once the limits are widened with `limit J min max`, after checking
-in CAD that the parts don't hit.
-
-Tests: `g++ -std=gnu++17 -O2 -Wall -I src test/kinematics_test.cpp src/kinematics.cpp -o kin_test && ./kin_test`
-
-## Still unverified
-
-- Servo travel: the shoulder (DS3235) and elbow (DS3218) default to the
-  270-degree scale. If they are 180-degree units they move less than
-  commanded, which is the safe direction. `cal span` fixes it either way.
-- Gripper open/close range and direction.
-- The PCA9685 oscillator is set to 27 MHz. Real boards vary; calibration
-  absorbs most of the error.
-- No current sensing. A stalled DS3235 draws about 2.3 A. Watch for stalls,
-  and keep the speed low until the limits are proven.
+| To change | Edit |
+| --- | --- |
+| Limits, sizes, speeds | `components/desk_arm/config.cpp` and `config.h`; slider ranges in `desk-arm.yaml`; the same numbers in `sim/viewer.html` |
+| Pins | `desk-arm.yaml` or `handheld-controller.yaml` |
+| A stick that reads backwards | Add or remove `multiply: -1` on it in `handheld-controller.yaml` |
+| Stick centre or dead zone | `joystick_position` in `handheld-controller.yaml` |
+| What a stick does | `tickPad()` in `components/desk_arm/robot.cpp` |
+| What the controller sends | `handheld-controller.yaml` and `on_controller_packet()` in `components/desk_arm/desk_arm.cpp`, together |

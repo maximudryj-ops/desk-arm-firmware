@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desk arm simulator</title>
+<style>
+  :root { --line:#d9dce1; --muted:#6b7280; --ink:#1f2328; --ok:#1a7f37; --err:#cf222e; --warn:#9a6700; }
+  * { box-sizing: border-box; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns:minmax(0,1fr) 400px;
+         font:13px/1.4 system-ui, "Segoe UI", sans-serif; color:var(--ink); background:#f6f7f9; }
+  #view { position:relative; min-height:0; }
+  canvas { width:100%; height:100%; display:block; cursor:grab; }
+  canvas:active { cursor:grabbing; }
+  #hud { position:absolute; left:12px; top:10px; font:12px ui-monospace, Consolas, monospace;
+         background:rgba(255,255,255,.85); padding:6px 9px; border-radius:6px; border:1px solid var(--line); }
+  #warn { position:absolute; left:12px; bottom:12px; right:12px; display:flex; flex-direction:column; gap:4px; }
+  #warn div { background:#fff4d6; border:1px solid #e9c46a; color:#5c4100; padding:5px 9px; border-radius:6px; width:fit-content; }
+  #warn div.bad { background:#ffe3e3; border-color:#f0a0a0; color:#7d1010; }
+  #hint { position:absolute; right:12px; top:10px; color:var(--muted); font-size:12px; }
+  #side { display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--line); background:#fff; }
+  #side > section { padding:10px 14px; border-bottom:1px solid var(--line); }
+  h1 { font-size:15px; margin:0 0 2px; }
+  #conn { font-size:12px; color:var(--muted); }
+  #conn.on { color:var(--ok); }
+  .btns { display:flex; flex-wrap:wrap; gap:6px; }
+  button { font:inherit; padding:4px 10px; border:1px solid var(--line); background:#f6f8fa; border-radius:6px; cursor:pointer; }
+  button:hover { background:#eef1f4; }
+  button.stop { background:#ffebe9; border-color:#f3b4b0; color:#a40e26; font-weight:600; }
+  button.stop.on { background:#cf222e; color:#fff; }
+  button.go { background:#e9f7ee; border-color:#a6d8b5; color:#116329; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th { text-align:left; font-weight:500; color:var(--muted); font-size:12px; padding:2px 4px; }
+  td { padding:2px 4px; white-space:nowrap; }
+  td.num { text-align:right; font-family:ui-monospace, Consolas, monospace; font-size:12px; }
+  td.off { color:#9aa1ab; }
+  input[type=range] { width:110px; vertical-align:middle; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  select { font:inherit; }
+  #logwrap { flex:1; min-height:0; display:flex; flex-direction:column; padding:10px 14px; }
+  #log { flex:1; min-height:0; overflow:auto; margin:0; background:#0f1419; color:#d6dde6; padding:8px;
+         border-radius:6px; font:12px/1.45 ui-monospace, Consolas, monospace; white-space:pre-wrap; }
+  #log .ok { color:#7ee2a8; } #log .err { color:#ff8b8b; } #log .cmd { color:#8ab4f8; }
+  #log .sim { color:#f5c46b; } #log .stop { color:#ff6b6b; font-weight:700; }
+  #cmdf { display:flex; gap:6px; margin-top:8px; }
+  #cmd { flex:1; font:12px ui-monospace, Consolas, monospace; padding:5px 8px; border:1px solid var(--line); border-radius:6px; }
+  .small { font-size:12px; color:var(--muted); }
+  /* The handheld controller, drawn in mm from its CAD front shell. */
+  #pad { display:block; width:100%; margin-top:4px; touch-action:none; user-select:none; transition:opacity .2s; }
+  #pad.idle { opacity:.45; }
+  #pad .shell { fill:#3a3f47; stroke:#23272d; stroke-width:1; }
+  #pad .well { fill:#1b1e23; }
+  #pad .cap { fill:#59616c; stroke:#7b8490; stroke-width:.8; cursor:grab; }
+  #pad .cap.held { fill:#6f7986; cursor:grabbing; }
+  #pad .dish { fill:none; stroke:#4a515b; stroke-width:1; pointer-events:none; }
+  #pad .btn { fill:#d9dce1; cursor:pointer; }
+  #pad .btn.held { fill:#f5c46b; }
+  #pad text { fill:#c5cad2; font-size:4.2px; text-anchor:middle; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="view">
+  <canvas id="c"></canvas>
+  <div id="hud"></div>
+  <div id="hint">drag to orbit · wheel to zoom · double-click to reset view</div>
+  <div id="warn"></div>
+</div>
+
+<div id="side">
+  <section>
+    <h1>Desk arm simulator</h1>
+    <div id="conn">connecting…</div>
+  </section>
+  <section class="btns">
+    <button class="go" data-cmd="wake">wake</button>
+    <button data-cmd="home">home</button>
+    <button data-cmd="rest">rest</button>
+    <button data-cmd="stop">stop</button>
+    <button data-cmd="release">release</button>
+    <button class="stop" id="estop" title="The red button wired to GPIO27. After releasing it, send 'wake'.">press STOP button</button>
+    <button data-cmd="grip open">grip open</button>
+    <button data-cmd="grip close">grip close</button>
+    <button data-cmd="status">status</button>
+    <button data-cmd="cal">cal</button>
+    <button data-cmd="help">help</button>
+    <button id="reset" title="Like pressing the ESP32's EN button. Saved calibration is kept.">reset board</button>
+  </section>
+  <section>
+    <table>
+      <thead><tr><th>joint</th><th>signal</th><th>angle °</th><th colspan="2">move to</th></tr></thead>
+      <tbody id="joints"></tbody>
+    </table>
+  </section>
+  <section>
+    <div class="row" style="justify-content:space-between">
+      <label title="The same switch as in Home Assistant"><input type="checkbox" id="padmode"> Controller mode</label>
+      <label>speed <select id="speed"><option>25</option><option selected>50</option><option>100</option></select> %</label>
+    </div>
+    <svg id="pad" class="idle" viewBox="-88 -46 176 104">
+      <path class="shell" d="M-71.8 -37.1 L-67.6 -39.6 L-61.3 -41.4 L-52.7 -42.4 L-42.3 -42.7 L-1.3 -42.2 L48.3 -42.6 L61.3 -41.4 L69.4 -38.8 L72.2 -36.8 L74.3 -34.5 L77.8 -27.0 L81.6 -10.8 L83.7 3.8 L84.2 16.0 L83.2 26.5 L80.9 35.9 L77.7 43.4 L73.9 49.1 L69.8 53.0 L65.7 55.0 L61.8 55.0 L57.5 52.7 L53.8 48.6 L50.9 43.8 L44.9 29.2 L42.2 24.0 L38.4 19.2 L33.8 16.1 L29.1 14.6 L23.7 14.1 L0.0 15.2 L-25.4 14.2 L-30.1 14.9 L-33.8 16.1 L-37.1 18.1 L-39.9 20.8 L-43.8 27.0 L-51.8 45.4 L-56.5 51.7 L-59.4 53.9 L-62.4 55.1 L-65.3 55.1 L-68.1 54.1 L-71.5 51.6 L-74.3 48.6 L-79.3 40.0 L-82.4 30.7 L-84.1 18.1 L-84.1 9.8 L-83.4 0.9 L-80.1 -18.3 L-76.5 -30.5 L-74.3 -34.5Z"/>
+      <g class="stick" data-side="left" transform="translate(-43 -8)">
+        <circle class="well" r="15"/><g class="cap-g"><circle class="cap" r="9.5"/><circle class="dish" r="6"/></g>
+        <text y="21.5">turn · up/down</text></g>
+      <g class="stick" data-side="right" transform="translate(43 -8)">
+        <circle class="well" r="15"/><g class="cap-g"><circle class="cap" r="9.5"/><circle class="dish" r="6"/></g>
+        <text y="21.5">claw · in/out</text></g>
+      <circle class="btn" data-bit="1" cx="-12" cy="-35" r="4.2"/><text x="-12" y="-25.5">wake</text>
+      <circle class="btn" data-bit="2" cx="0" cy="-35" r="4.2"/><text x="0" y="-25.5">home</text>
+      <circle class="btn" data-bit="4" cx="12" cy="-35" r="4.2"/><text x="12" y="-25.5">rest</text>
+    </svg>
+    <div class="small" id="padhint"></div>
+  </section>
+  <div id="logwrap">
+    <pre id="log"></pre>
+    <form id="cmdf"><input id="cmd" autocomplete="off" placeholder="command, e.g. move shoulder 30  (↑ for history)"><button>send</button></form>
+  </div>
+</div>
+
+<script>
+// ---------------------------------------------------------------------------
+// Pretend servos: what they do with the pulses the arm code sends. Edit these
+// to rehearse calibration (wrong direction, horn a few degrees off). Speeds
+// are rough no-load datasheet values. The base stepper is in sim_main.cpp.
+// ---------------------------------------------------------------------------
+const HW = [
+  { name:'base' },
+  { name:'shoulder', travel:270, speed:400, dir: 1, offset:0 },
+  { name:'elbow',    travel:270, speed:350, dir: 1, offset:0 },
+  { name:'wpitch',   travel:270, speed:350, dir: 1, offset:0 },
+  { name:'wroll',    travel:180, speed:600, dir: 1, offset:0 },
+  { name:'grip',     travel:180, speed:600, dir: 1, offset:0 },
+];
+// The numbers below repeat components/desk_arm/config.h: change both.
+const G = { shoulderZ:165, upper:140, fore:115, rollFace:55, upperY:70.5, clawY:4.5 };  // mm
+const LIMIT = [[-170,170], [-45,95], [0,120], [-90,90], [-90,90], [0,35]];              // degrees
+const FOLD = { elbowWrist:140, shoulderElbow:190 };
+// Two-finger claw from cad/claw.py, in claw coordinates [x, distance from mount face].
+const CLAW = { plateLen:46, px:11.25, py:32, knee:[15.25, 52], pad0:[4.5, 66], tip:[4.5, 82], gripY:74, gear:12.5,
+               closedGap:1 };
+// Gap at the jaw tips for a finger angle, as gripGapMm() in config.cpp.
+function jawGapMm(deg) {
+  const t = Math.max(0, deg) * D2R;
+  const dx = CLAW.px - CLAW.closedGap / 2, dy = CLAW.tip[1] - CLAW.py;
+  return 2 * (CLAW.px - dx * Math.cos(t) + dy * Math.sin(t));
+}
+
+const us = Array(6).fill(0), ang = Array(6).fill(0), tgt = Array(6).fill(0);
+const atStop = Array(6).fill(false), wasOn = Array(6).fill(false);
+let firstPacket = true;
+
+// ---------------------------------------------------------------------------
+// Connection to run_sim.py
+// ---------------------------------------------------------------------------
+const logEl = document.getElementById('log');
+function log(text, cls) {
+  const div = document.createElement('div');
+  if (cls) div.className = cls;
+  div.textContent = text;
+  const stick = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20;
+  logEl.appendChild(div);
+  while (logEl.childNodes.length > 500) logEl.removeChild(logEl.firstChild);
+  if (stick) logEl.scrollTop = logEl.scrollHeight;
+}
+function send(line) { return fetch('/cmd', { method:'POST', body: line }); }
+
+const es = new EventSource('/events');
+const conn = document.getElementById('conn');
+es.onopen = () => { conn.textContent = 'connected to the simulated ESP32'; conn.className = 'on'; };
+es.onerror = () => { conn.textContent = 'not connected: is run_sim.py running?'; conn.className = ''; };
+es.onmessage = (e) => {
+  const line = e.data;
+  if (line.startsWith('@P ')) return onPulses(line);
+  if (line === '#RESET') { lastMs = null; setPadMode(false); setStop(false); return log('--- board reset (flash kept) ---', 'sim'); }
+  if (line === '#EXITED') return log('--- firmware process stopped ---', 'err');
+  if (line.startsWith('> ')) return log(line, 'cmd');
+  const cls = line.startsWith('ERR') ? 'err' : line.startsWith('STOP') ? 'stop'
+            : (line.startsWith('OK') || line === 'DONE') ? 'ok' : '';
+  log(line, cls);
+  const m = line.match(/^OK (\w+) -> (-?[\d.]+)(?: \(|$)/);
+  if (m) { const j = HW.findIndex(h => h.name === m[1]); if (j >= 0) setSlider(j, +m[2]); }
+  const pct = line.match(/^OK speed (\d+)%/);
+  if (pct) document.getElementById('speed').value = pct[1];  // blank if it isn't in the list
+  if (line === 'DONE') ang.forEach((v, j) => setSlider(j, v));
+  if (line.startsWith('Control: ')) setPadMode(line.includes('handheld'));
+};
+
+// "@P ms turret_deg motor_on switch us1..us5", 50 times a second. Servo motion
+// is stepped by the arm's own clock, so it stays right while the page is hidden.
+let lastMs = null, baseSwitch = false;
+function stepServos(dt) {
+  for (let j = 1; j < 6; j++) {
+    if (us[j] <= 0) continue;  // limp: stays where it is (no gravity model)
+    const step = HW[j].speed * dt, d = tgt[j] - ang[j];
+    ang[j] += Math.max(-step, Math.min(step, d));
+  }
+}
+
+function onPulses(line) {
+  const p = line.split(' ');
+  const ms = +p[1];
+  if (lastMs !== null && ms > lastMs) stepServos(Math.min(0.2, (ms - lastMs) / 1000));
+  lastMs = ms;
+  ang[0] = +p[2]; us[0] = +p[3]; baseSwitch = p[4] === '1';
+  for (let j = 1; j < 6; j++) {
+    const v = parseFloat(p[4 + j]);
+    us[j] = v;
+    const on = v > 0;
+    if (on) {
+      const h = HW[j], half = h.travel / 2;
+      const raw = (v - 1500) * h.travel / 2000;
+      const servoDeg = Math.max(-half, Math.min(half, raw));
+      atStop[j] = Math.abs(raw) >= half - 0.5;
+      tgt[j] = h.dir * servoDeg + h.offset;
+      if (firstPacket) ang[j] = tgt[j];  // page (re)loaded: take the pose as it is
+      else if (!wasOn[j]) {
+        const jump = Math.abs(tgt[j] - ang[j]);
+        if (jump > 1) log(`[sim] ${h.name} jumped ${jump.toFixed(1)}° when it was powered`, 'sim');
+      }
+    }
+    wasOn[j] = on;
+  }
+  if (firstPacket || padMode) ang.forEach((v, j) => setSlider(j, v));
+  firstPacket = false;
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+// ---------------------------------------------------------------------------
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send(b.dataset.cmd));
+document.getElementById('reset').onclick = () => fetch('/reset', { method:'POST' });
+document.getElementById('speed').onchange = (e) => send('speed ' + e.target.value);
+const estop = document.getElementById('estop');
+function setStop(on) { estop.classList.toggle('on', on); estop.textContent = (on ? 'release' : 'press') + ' STOP button'; }
+estop.onclick = () => { const on = !estop.classList.contains('on'); setStop(on); send('#button ' + (on ? 1 : 0)); };
+
+const tbody = document.getElementById('joints');
+const cells = HW.map((h, j) => {
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td>${h.name}</td><td class="num"></td><td class="num"></td>
+    <td><input type="range" min="${LIMIT[j][0]}" max="${LIMIT[j][1]}" step="1" value="0"></td><td class="num">0</td>`;
+  tbody.appendChild(tr);
+  const [ , pulse, angle, sc, val] = tr.children;
+  const slider = sc.firstChild;
+  slider.oninput = () => { val.textContent = slider.value; };
+  slider.onchange = () => send(`move ${h.name} ${slider.value}`);
+  return { pulse, angle, slider, val };
+});
+function setSlider(j, v) {
+  if (cells[j].slider.matches(':active')) return;  // the mouse has it
+  cells[j].slider.value = v; cells[j].val.textContent = Math.round(v);
+}
+
+const cmdIn = document.getElementById('cmd');
+const hist = []; let hi = 0;
+document.getElementById('cmdf').onsubmit = (e) => {
+  e.preventDefault();
+  const v = cmdIn.value.trim();
+  if (!v) return;
+  send(v); hist.push(v); hi = hist.length; cmdIn.value = '';
+};
+cmdIn.onkeydown = (e) => {
+  if (e.key === 'ArrowUp' && hi > 0) { cmdIn.value = hist[--hi]; e.preventDefault(); }
+  if (e.key === 'ArrowDown') { hi = Math.min(hist.length, hi + 1); cmdIn.value = hist[hi] || ''; e.preventDefault(); }
+};
+
+// ---------------------------------------------------------------------------
+// Handheld controller. Sends the same packet as the real one, 20 times a
+// second while Controller mode is on: "#pad lx ly rx ry buttons".
+// ---------------------------------------------------------------------------
+const pad = document.getElementById('pad'), padBox = document.getElementById('padmode');
+const stick = { left:[0, 0], right:[0, 0] };  // -1..1, right and up positive
+const TRAVEL = 6.5;       // mm the cap moves at full deflection
+const REACH = 18;         // mm of mouse movement for full deflection
+let padMode = false, held = 0, pressed = 0, padBusy = false;
+
+function setPadMode(on) {
+  padMode = padBox.checked = on;
+  pad.classList.toggle('idle', !on);
+  document.getElementById('padhint').textContent = on
+    ? 'Drag a stick, or use WASD for the left one and the arrow keys for the right one.'
+    : 'The arm ignores the controller until Controller mode is on.';
+}
+padBox.onchange = () => { setPadMode(padBox.checked); send('#controller ' + (padMode ? 1 : 0)); };
+setPadMode(false);
+
+function setStick(side, x, y) {
+  const l = Math.max(1, Math.hypot(x, y));  // round gate, like the real stick
+  stick[side] = [x / l, y / l];
+  pad.querySelector(`[data-side=${side}] .cap-g`)
+     .setAttribute('transform', `translate(${stick[side][0] * TRAVEL} ${-stick[side][1] * TRAVEL})`);
+}
+pad.querySelectorAll('.stick').forEach(g => {
+  const side = g.dataset.side, cap = g.querySelector('.cap');
+  let from = null;
+  cap.onpointerdown = e => { from = [e.clientX, e.clientY]; cap.setPointerCapture(e.pointerId); cap.classList.add('held'); };
+  cap.onpointermove = e => {
+    if (!from) return;
+    const full = pad.getScreenCTM().a * REACH;
+    setStick(side, (e.clientX - from[0]) / full, (from[1] - e.clientY) / full);
+  };
+  cap.onlostpointercapture = () => { from = null; cap.classList.remove('held'); setStick(side, 0, 0); };  // springs back
+});
+pad.querySelectorAll('.btn').forEach(b => {
+  const bit = +b.dataset.bit;
+  b.onpointerdown = e => { b.setPointerCapture(e.pointerId); held |= bit; pressed |= bit; b.classList.add('held'); };
+  b.onlostpointercapture = () => { held &= ~bit; b.classList.remove('held'); };
+});
+
+const KEYS = { KeyA:['left',-1,0], KeyD:['left',1,0], KeyW:['left',0,1], KeyS:['left',0,-1],
+               ArrowLeft:['right',-1,0], ArrowRight:['right',1,0], ArrowUp:['right',0,1], ArrowDown:['right',0,-1] };
+const down = new Set();
+function keySticks(side) {
+  let x = 0, y = 0;
+  for (const k of down) if (KEYS[k][0] === side) { x += KEYS[k][1]; y += KEYS[k][2]; }
+  setStick(side, x, y);
+}
+window.addEventListener('keydown', e => {
+  if (!padMode || !KEYS[e.code] || e.ctrlKey || e.metaKey || e.altKey || e.target.id === 'cmd') return;
+  e.preventDefault();
+  down.add(e.code); keySticks(KEYS[e.code][0]);
+});
+window.addEventListener('keyup', e => { if (down.delete(e.code)) keySticks(KEYS[e.code][0]); });
+window.addEventListener('blur', () => { down.clear(); setStick('left', 0, 0); setStick('right', 0, 0); });
+
+setInterval(() => {
+  if (!padMode || padBusy || document.hidden) return;
+  const pct = v => Math.round(v * 100);
+  padBusy = true;
+  send(`#pad ${pct(stick.left[0])} ${pct(stick.left[1])} ${pct(stick.right[0])} ${pct(stick.right[1])} ${held | pressed}`)
+    .catch(() => {}).finally(() => { padBusy = false; });
+  pressed = 0;  // a quick click still goes out once
+}, 50);
+
+// ---------------------------------------------------------------------------
+// Kinematics (display only). 0 deg everywhere = arm straight up.
+// Base about +Z; shoulder, elbow, wrist pitch about +Y (positive tips toward +X).
+// ---------------------------------------------------------------------------
+const D2R = Math.PI / 180;
+const rotZ = d => { const c = Math.cos(d*D2R), s = Math.sin(d*D2R); return [[c,-s,0],[s,c,0],[0,0,1]]; };
+const rotY = d => { const c = Math.cos(d*D2R), s = Math.sin(d*D2R); return [[c,0,s],[0,1,0],[-s,0,c]]; };
+const mm = (A, B) => A.map(r => [0,1,2].map(k => r[0]*B[0][k] + r[1]*B[1][k] + r[2]*B[2][k]));
+const mv = (A, v) => A.map(r => r[0]*v[0] + r[1]*v[1] + r[2]*v[2]);
+const add = (a, b) => [a[0]+b[0], a[1]+b[1], a[2]+b[2]];
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+const norm = a => { const l = Math.hypot(...a); return [a[0]/l, a[1]/l, a[2]/l]; };
+const at = (f, v) => add(f.p, mv(f.R, v));
+
+function forward(q) {
+  const F0 = { R: rotZ(q[0]), p: [0,0,0] };
+  const F1 = { R: mm(F0.R, rotY(q[1])), p: at(F0, [0,0,G.shoulderZ]) };
+  const F2 = { R: mm(F1.R, rotY(q[2])), p: at(F1, [0,0,G.upper]) };
+  const F3 = { R: mm(F2.R, rotY(q[3])), p: at(F2, [0,0,G.fore]) };
+  const F4 = { R: mm(F3.R, rotZ(q[4])), p: at(F3, [0,G.clawY,0]) };
+  // The upper arm runs beside the turret; the forearm comes back to the middle.
+  const sh = at(F1, [0,-8,0]), sh2 = at(F1, [0,G.upperY,0]);
+  const el2 = at(F2, [0,G.upperY,0]), el = at(F2, [0,G.clawY,0]), wr = F4.p;
+  // Claw: plate along the roll axis, then two fingers that swing about their
+  // pivots. Finger angle = gripper joint angle (servo drives finger A 1:1).
+  // Below 0 the jaws are already touching, so they stay at 0.
+  const c = (x, d) => at(F4, [x, 0, G.rollFace + d]);
+  const face = c(0, 0), plateEnd = c(0, CLAW.plateLen);
+  const th = Math.max(0, q[5]) * D2R;
+  const fingers = [-1, 1].map(s => {
+    const a = -s * th, cx = s * CLAW.px, cy = CLAW.py;
+    const turn = ([x, d]) => {
+      const dx = s * x - cx, dy = d - cy;
+      return c(cx + dx * Math.cos(a) - dy * Math.sin(a), cy + dx * Math.sin(a) + dy * Math.cos(a));
+    };
+    return { pivot: c(cx, cy), knee: turn(CLAW.knee), pad0: turn(CLAW.pad0), tip: turn(CLAW.tip) };
+  });
+  const tip = c(0, CLAW.gripY);
+  const jawGap = jawGapMm(q[5]);
+  const pitch = 90 - (q[1] + q[2] + q[3]);  // claw above level; -90 = straight down
+  return { sh, sh2, el, el2, wr, face, plateEnd, fingers, tip, jawGap, pitch };
+}
+
+// ---------------------------------------------------------------------------
+// Rendering: a hand-rolled perspective camera on a 2D canvas.
+// ---------------------------------------------------------------------------
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const VIEW0 = { az: -55, el: 22, dist: 1400 };
+let cam = { ...VIEW0 };
+const LOOK = [0, 0, 230];
+let W = 0, H = 0, dpr = 1;
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = cv.clientWidth; H = cv.clientHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+
+let drag = null;
+cv.onmousedown = e => drag = { x: e.clientX, y: e.clientY, az: cam.az, el: cam.el };
+window.onmouseup = () => drag = null;
+window.onmousemove = e => {
+  if (!drag) return;
+  cam.az = drag.az - (e.clientX - drag.x) * 0.4;
+  cam.el = Math.max(-5, Math.min(85, drag.el + (e.clientY - drag.y) * 0.3));
+};
+cv.onwheel = e => { e.preventDefault(); cam.dist = Math.max(400, Math.min(3000, cam.dist * (1 + e.deltaY * 0.001))); };
+cv.ondblclick = () => cam = { ...VIEW0 };
+
+function camera() {
+  const a = cam.az * D2R, e = cam.el * D2R;
+  const pos = add(LOOK, [cam.dist*Math.cos(e)*Math.cos(a), cam.dist*Math.cos(e)*Math.sin(a), cam.dist*Math.sin(e)]);
+  const fwd = norm(sub(LOOK, pos));
+  const right = norm(cross(fwd, [0,0,1]));
+  const up = cross(right, fwd);
+  return { pos, fwd, right, up, f: Math.min(W, H) * 1.6 };
+}
+function project(C, p) {
+  const d = sub(p, C.pos), z = dot(d, C.fwd);
+  if (z < 10) return null;
+  return [W/2 + C.f * dot(d, C.right) / z, H/2 - C.f * dot(d, C.up) / z, z];
+}
+
+function drawGrid(C) {
+  ctx.lineWidth = 1;
+  for (let i = -400; i <= 400; i += 50) {
+    ctx.strokeStyle = i === 0 ? '#c3c8d0' : '#e3e6ea';
+    for (const [a, b] of [[[i,-400,0],[i,400,0]], [[-400,i,0],[400,i,0]]]) {
+      const A = project(C, a), B = project(C, b);
+      if (!A || !B) continue;
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+    }
+  }
+  const axes = [[[120,0,0], '#d1242f', 'X'], [[0,120,0], '#1a7f37', 'Y'], [[0,0,120], '#0969da', 'Z']];
+  const O = project(C, [0,0,0]);
+  for (const [p, col, label] of axes) {
+    const P = project(C, p); if (!O || !P) continue;
+    ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(O[0], O[1]); ctx.lineTo(P[0], P[1]); ctx.stroke();
+    ctx.fillStyle = col; ctx.font = '11px system-ui'; ctx.fillText(label, P[0] + 4, P[1] - 4);
+  }
+}
+
+function drawBase(C) {
+  ctx.fillStyle = 'rgba(80,90,110,0.18)';
+  ctx.beginPath();
+  for (let i = 0; i <= 32; i++) {
+    const a = i / 32 * 2 * Math.PI, P = project(C, [50*Math.cos(a), 50*Math.sin(a), 0]);
+    if (P) i ? ctx.lineTo(P[0], P[1]) : ctx.moveTo(P[0], P[1]);
+  }
+  ctx.fill();
+}
+
+let warnings = [];
+function render() {
+  const C = camera();
+  ctx.clearRect(0, 0, W, H);
+  drawGrid(C);
+  drawBase(C);
+
+  const k = forward(ang);
+  const on = j => us[j] > 0;
+  const col = (j, c) => on(j) ? c : '#b9bec6';
+  const prims = [];
+  const seg = (a, b, w, c) => prims.push({ t:'s', a, b, w, c });
+  const ball = (p, r, c) => prims.push({ t:'b', p, r, c });
+
+  seg([0,0,50], [0,0,68], 100, '#8b939e');  // base drum and bearing housing (round ends add half the width)
+  seg([0,0,130], [0,0,G.shoulderZ], 62, col(0, '#6d7683'));
+  seg(k.sh, k.sh2, 56, col(1, '#1f4f99'));
+  seg(k.sh2, k.el2, 40, col(1, '#2f6fd0'));
+  seg(k.el2, k.el, 50, col(2, '#1f4f99'));
+  seg(k.el, k.wr, 34, col(2, '#3d8fd6'));
+  seg(k.wr, k.face, 28, col(3, '#57a6e0'));
+  seg(k.face, k.plateEnd, 34, col(4, '#4b5563'));
+  for (const f of k.fingers) {
+    ball(f.pivot, CLAW.gear, col(5, '#c46f1c'));
+    seg(f.pivot, f.knee, 9, col(5, '#e08a2f'));
+    seg(f.knee, f.pad0, 8, col(5, '#e08a2f'));
+    seg(f.pad0, f.tip, 10, col(5, '#e08a2f'));
+  }
+  ball(k.wr, 20, col(3, '#1f4f99'));
+
+  // An independent check of the arm code: it should never let this happen.
+  const clawPts = k.fingers.flatMap(f => [f.pivot, f.knee, f.pad0, f.tip]);
+  const low = [k.face, k.plateEnd, ...clawPts].some(p => p[2] < 0) || k.el[2] < 31 || k.wr[2] < 20;
+  if (low) for (const p of prims) if (p.t === 's') p.c = '#d1242f';
+
+  for (const p of prims) {
+    const pts = p.t === 's' ? [project(C, p.a), project(C, p.b)] : [project(C, p.p)];
+    p.pts = pts; p.z = pts.some(x => !x) ? Infinity : pts.reduce((s, x) => s + x[2], 0) / pts.length;
+  }
+  prims.filter(p => p.z !== Infinity).sort((a, b) => b.z - a.z).forEach(p => {
+    if (p.t === 's') {
+      const [A, B] = p.pts;
+      ctx.strokeStyle = p.c; ctx.lineCap = 'round';
+      ctx.lineWidth = Math.max(2, p.w * C.f / ((A[2] + B[2]) / 2));
+      ctx.beginPath(); ctx.moveTo(A[0], A[1]); ctx.lineTo(B[0], B[1]); ctx.stroke();
+    } else {
+      const [A] = p.pts;
+      ctx.fillStyle = p.c;
+      ctx.beginPath(); ctx.arc(A[0], A[1], Math.max(2, p.r * C.f / A[2]), 0, 2 * Math.PI); ctx.fill();
+    }
+  });
+
+  // HUD, joint table, warnings
+  document.getElementById('hud').textContent =
+    `jaws  x ${k.tip[0].toFixed(0)}  y ${k.tip[1].toFixed(0)}  z ${k.tip[2].toFixed(0)} mm  pitch ${k.pitch.toFixed(0)}°` +
+    `   gap ${k.jawGap.toFixed(0)} mm   base switch ${baseSwitch ? 'PRESSED' : 'open'}`;
+  const w = [];
+  if (low) w.push(['bad', 'Part of the arm is in the table']);
+  if (ang[2] + ang[3] > FOLD.elbowWrist + 1 || ang[1] + ang[2] > FOLD.shoulderElbow + 1)
+    w.push(['bad', 'Folded too far: the claw or forearm hits the arm']);
+  if (on(5) && ang[5] < -0.5)
+    w.push(['bad', `Gripper pushing ${(-ang[5]).toFixed(0)}° past closed: jaws jammed, servo stalling`]);
+  HW.forEach((h, j) => {
+    cells[j].pulse.textContent = !on(j) ? 'off' : j ? us[j].toFixed(0) + ' µs' : 'on';
+    cells[j].angle.textContent = ang[j].toFixed(1);
+    cells[j].pulse.classList.toggle('off', !on(j));
+    cells[j].angle.classList.toggle('off', !on(j));
+    if (j && (ang[j] < LIMIT[j][0] - 1 || ang[j] > LIMIT[j][1] + 1))
+      w.push(['bad', `${h.name} at ${ang[j].toFixed(0)}°: past its design limit`]);
+    if (on(j) && atStop[j]) w.push(['bad', `${h.name} servo is at its end stop (pulse past its travel)`]);
+  });
+  const key = JSON.stringify(w);
+  if (key !== warnings) {
+    warnings = key;
+    document.getElementById('warn').innerHTML = '';
+    for (const [cls, text] of w) {
+      const d = document.createElement('div'); d.className = cls; d.textContent = text;
+      document.getElementById('warn').appendChild(d);
+    }
+  }
+}
+
+function frame() {
+  render();
+  requestAnimationFrame(frame);
+}
+resize();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
