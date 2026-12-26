@@ -1,6 +1,6 @@
 // Tests for the arm code, run on a PC against a pretend arm. From the repo root:
 //   C=esphome/components/desk_arm
-//   g++ -std=gnu++20 -O2 -Wall -I $C test/arm_test.cpp $C/{config,kinematics,motion,robot,console}.cpp -o arm_test && ./arm_test
+//   g++ -std=gnu++17 -O2 -Wall -I $C test/arm_test.cpp $C/{config,kinematics,motion,robot,console}.cpp -o arm_test && ./arm_test
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,6 +74,10 @@ struct Rig {
   std::string lastCmd;
   void cmd(const char *c) { lastCmd = c; hw.lines.clear(); runCommand(r, c); }
   void up() { cmd("wake"); settle(); watch = true; cmd("speed 100"); }
+  bool atHome() {
+    for (int j = SHOULDER; j <= WROLL; j++) if (fabsf(r.motion.js[j].pos - r.motion.cal.j[j].homeDeg) > .01f) return false;
+    return true;
+  }
   ToolPose at() { float q[NUM_JOINTS]; r.motion.positions(q); return forwardKin(q); }
 };
 
@@ -143,6 +147,7 @@ static void testHoming() {
 static void testMoves() {
   Rig t;
   t.up();
+  CHECK(t.atHome() && dist(t.at(), {200, 4.5f, 100, 0}) < 2 && fabsf(t.at().pitch + 90) < .5f, "home should point down");
   t.cmd("goto 200 0 60 -90"); t.settle();
   CHECK(dist(t.at(), {200, 0, 60, 0}) < .1f && fabsf(t.at().pitch + 90) < .1f, "goto");
   // A line really is straight.
@@ -160,7 +165,7 @@ static void testMoves() {
   t.cmd("goto 200 0 2 -90"); CHECK(t.hw.said("table"), "into the table");
   t.cmd("move elbow 120"); t.settle();
   t.cmd("move wpitch 90"); t.settle();  // too far a fold: tick() checks that it stops
-  t.cmd("home"); t.settle();
+  t.cmd("moveall 0 0 0 0 0 10"); t.settle();
   t.cmd("move shoulder 95"); t.settle();
   t.cmd("move elbow 40"); t.settle();
   t.cmd("move wpitch 90"); t.settle();
@@ -168,7 +173,10 @@ static void testMoves() {
   t.r.motion.positions(low);
   CHECK(low[3] < 89 && lowestPoint(low) > 2.9f, "wrist should stop just above the table, is at %.1f", low[3]);
   t.cmd("home"); t.settle();
-  for (int j = 0; j < 5; j++) CHECK(fabsf(t.r.motion.js[j].pos) < .01f, "home");
+  CHECK(t.atHome(), "home");
+  // From here the straight way home goes through the table: upright first.
+  t.cmd("moveall 0 0 0 0 0 0"); t.settle(); t.cmd("moveall 0 75 110 -65 90 0"); t.settle();
+  t.cmd("home"); CHECK(t.hw.said("raising"), "no detour"); t.settle(); CHECK(t.atHome(), "home after a detour");
   // Stop button: brakes, holds, and stays latched until 'wake'.
   t.cmd("move base 150"); t.run(1);
   t.hw.button = true; t.run(.5);
@@ -208,7 +216,25 @@ static void testController() {
   t.run(1);  // packets stop
   CHECK(!t.r.motion.moving() && t.r.padConnected() == false, "lost controller");
   p.leftX = 0; p.rightX = 1; hold(1); CHECK(t.r.motion.js[5].pos > 30, "open");
-  p.rightX = 0; p.home = true; hold(8); CHECK(fabsf(t.r.motion.js[1].pos) < .01f, "home button");
+  p.rightX = 0; p.home = true; hold(8); CHECK(t.atHome(), "home button");
+  p.home = false; hold(.1);
+  // The wake button gives the right stick to the wrist, and back.
+  const JointState *js = t.r.motion.js;
+  auto press = [&] { p.wake = true; hold(.1); p.wake = false; hold(.1); };
+  press(); CHECK(t.r.wristMode() && t.hw.said("wrist"), "wrist mode");
+  float grip = js[GRIP].pos, tilt = js[WPITCH].pos, x = t.at().x;
+  p.rightY = 1; hold(1); p.rightY = 0; hold(1);
+  CHECK(js[WPITCH].pos < tilt - 20 && js[SHOULDER].pos == 41 && js[ELBOW].pos == 70, "tilt up to %.1f", js[WPITCH].pos);
+  p.rightX = 1; hold(3); p.rightX = 0; hold(1);
+  CHECK(fabsf(js[WROLL].pos - 90) < .1f && js[GRIP].pos == grip, "roll to %.1f", js[WROLL].pos);
+  p.rightY = -1; hold(4); p.rightY = 0; hold(1);
+  CHECK(js[ELBOW].pos + js[WPITCH].pos > 139 && !t.r.motion.moving(), "tilt down to the fold limit, is at %.1f", js[WPITCH].pos);
+  p.rightY = 1; hold(.8); p.leftY = 1; hold(.8);  // up/down wins over tilting
+  float phi = t.at().pitch, up = t.at().z; hold(.3);
+  CHECK(t.at().z > up + 5 && fabsf(t.at().pitch - phi) < .1f, "up while tilting");
+  p.leftY = p.rightY = 0; hold(1); press(); CHECK(!t.r.wristMode(), "wrist mode off");
+  x = t.at().x; p.rightY = -1; hold(.5); CHECK(t.at().x < x - 5, "stick drives the claw again");
+  p.rightY = 0; hold(1);
 }
 
 static void testCalibration() {
@@ -221,8 +247,7 @@ static void testCalibration() {
   t.cmd("cal span shoulder 45"); t.tick(); CHECK(fabsf(t.hw.us[1] - 1300) < 1, "span moved the servo");
   CHECK(fabsf(t.r.motion.cal.j[1].usPerDeg + 6.667f) < .01f, "span");
   t.cmd("limit elbow 0 130"); CHECK(t.hw.said("design allows"), "limit widened");
-  t.cmd("limit elbow 0 90"); t.cmd("move elbow 110"); t.settle(); CHECK(fabsf(t.r.motion.js[2].pos - 90) < .01f, "narrow limit");
-  t.cmd("home"); t.settle();
+  t.cmd("limit elbow 0 90"); t.cmd("moveall 0 0 0 0 0 10"); t.settle(); t.cmd("move elbow 110"); t.settle(); CHECK(fabsf(t.r.motion.js[2].pos - 90) < .01f, "narrow limit");
   t.cmd("move base 5"); t.settle(); t.cmd("cal zero base"); CHECK(fabsf(t.r.motion.cal.switchDeg - 171) < .01f, "base zero");
   t.cmd("save");
   Robot again(t.hw);
@@ -252,22 +277,23 @@ static void testRandom() {
       else snprintf(c, sizeof c, "speed %.0f", rnd(20, 100));
       t.cmd(c);
       if (k == 8) { t.r.setControllerMode(true); p.leftX = rnd(-1, 1); p.leftY = rnd(-1, 1); p.rightX = rnd(-1, 1); p.rightY = rnd(-1, 1); }
+      if (k == 8 && rand() % 2) { t.r.onPad(p); t.tick(); p.wake = true; if (rand() % 3 == 0) p.leftY = 0; }
       int ticks = (int) rnd(10, 300);
       for (int n = 0; n < ticks; n++) { if (k == 8) t.r.onPad(p); t.tick(); }
       if (i % 10 == 9) {  // home must work from anywhere
         t.r.setControllerMode(false);
         t.cmd("stop"); t.settle(); t.cmd("speed 100"); t.cmd("home");
         asked++;
-        if (t.hw.said("refused")) homeBlocked++;
+        if (t.hw.said("raising")) homeBlocked++;
         t.settle();
-        if (fabsf(t.r.motion.js[1].pos) + fabsf(t.r.motion.js[2].pos) + fabsf(t.r.motion.js[3].pos) > .1f) {
+        if (!t.atHome()) {
           stuck++;
           printf("home not reached: %s\n", t.hw.lines.back().c_str());
         }
       }
     }
   }
-  printf("random: home asked %d times, refused %d, not reached %d\n", asked, homeBlocked, stuck);
+  printf("random: home asked %d times, went up first %d, not reached %d\n", asked, homeBlocked, stuck);
   printf("random: lowest part %.2f mm above the table, base at most %.0f deg/s2\n", Rig::lowest, Rig::jerk);
   CHECK(stuck == 0, "home not reached");
 }

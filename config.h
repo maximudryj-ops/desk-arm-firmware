@@ -63,9 +63,12 @@ constexpr float LINE_ACC = 200.0f;           // mm/s^2
 // --- Gripper (cad/claw.py). The servo turns finger A, which is geared to B.
 constexpr float GRIP_CLOSE_VEL = 15.0f;      // deg/s: the jaws always close slowly
 constexpr float GRIP_SQUEEZE_MM = 2.0f;      // 'grip hold W' aims this much tighter than W
-constexpr float GRIP_HOME_DEG = 10.0f;
 float gripGapMm(float deg);                  // finger angle -> gap at the jaw tips
 float gripDegForGap(float mm);               // and back
+
+// --- Home until 'sethome' stores another: in front of the arm with the claw
+// pointing down, jaws 200 mm out and 100 mm up. Same order as Joint.
+constexpr float HOME_POSE[NUM_JOINTS] = {0.0f, 41.0f, 70.0f, 69.0f, 0.0f, 10.0f};
 
 // --- Handheld controller.
 constexpr uint32_t PAD_TIMEOUT_MS = 300;     // no packet for this long = sticks centred

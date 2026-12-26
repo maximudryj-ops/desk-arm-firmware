@@ -1,78 +1,50 @@
-# Desk arm
+# Two-finger claw (CadQuery)
 
-Code for a six-joint desk arm: a stepper base, five servos and a two-finger
-claw, run by an ESP32. It shows up in Home Assistant through ESPHome, and a
-handheld controller with two joysticks can drive it too. The arm code is C++.
+`claw.py` builds the claw, checks it, and writes `out/`:
 
-**Setting up and using the arm: [esphome/README.md](esphome/README.md).**
+```powershell
+& "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" cad\claw.py
+```
 
-## What each part does
+Change a parameter at the top of `claw.py` and run it again.
 
-| Part | What it does |
-| --- | --- |
-| `esphome/desk-arm.yaml` | The arm's ESP32: pins, Wi-Fi, Home Assistant buttons and sliders, controller link |
-| `esphome/handheld-controller.yaml` | The controller's ESP32: reads the sticks and buttons, sends them to the arm |
-| `esphome/components/desk_arm/` | The arm code (below) |
-| `sim/` | Simulator: the same arm code on a PC, with a 3D view and an on-screen controller |
-| `test/arm_test.cpp` | Tests of the arm code against a pretend arm |
-| `cad/` | The claw's CAD script, and the printable claw and controller parts ([cad/README.md](cad/README.md)) |
+## How it works
 
-Inside `esphome/components/desk_arm/`, from the bottom up:
+The MG90S hangs under the base plate with its shaft pointing up. Finger A is
+pressed onto the servo's single-arm horn, so the servo turns it directly.
+Finger A's gear meshes with finger B's gear, which turns on an M3 bolt, so the
+fingers move as a mirrored pair. Gears: module 1.25, 18 teeth, 20°, 0.15 mm
+backlash. The mount face (Y = 0) bolts to the wrist-roll servo's double-arm
+horn.
 
-| File | What it does |
-| --- | --- |
-| `config` | Every size, joint limit and speed, and what a calibration holds. **Change numbers here** |
-| `kinematics` | Joint angles to jaw position and back; refuses poses that fold the arm into itself or touch the table |
-| `motion` | Moves the joints smoothly: single joints, all together, straight lines, joystick driving, braking |
-| `robot` | What the arm does when: wake, home the base, go home, rest, stop button, controller |
-| `console` | Typed commands such as `goto 200 0 80 -90` |
-| `hardware.h` | The short list of things the code needs from the electronics |
-| `hardware_esp32` | Those things on the real board: servo board, stepper pulses, switch, stop button, flash |
-| `desk_arm`, `__init__.py` | Connect all of it to ESPHome |
+The checks cover 29 positions from closed to fully open: no part clashes, and
+the teeth stay in mesh (0.07 mm gap on each side). The jaws open from 1 mm to
+62 mm. The claw is 82 mm long from the mount face.
 
-Only the last two rows know about the ESP32. The simulator and the tests
-replace them and run everything else unchanged.
+## Files
 
-## Joint limits
-
-| Joint | Range | Motor |
+| File | Print | Notes |
 | --- | --- | --- |
-| base | -170° to 170° | NEMA 17 stepper, 5:1 gear |
-| shoulder | -45° to 95° | DS3235MG servo |
-| elbow | 0° to 120° | DS3218 servo |
-| wrist pitch | -90° to 90° | DS3218 servo |
-| wrist roll | -90° to 90° | MG90S servo |
-| claw | 0° (1 mm gap) to 35° (62 mm) | MG90S servo |
+| `claw_base` | upside down (plate top on the bed) | PLA+ |
+| `finger_a`, `finger_b` | upside down (flat top on the bed), so finger A's horn pocket faces up | PLA+ |
+| `claw_assembly.step` | not printed | import into Onshape; includes a rough MG90S for fit checks |
 
-Also, on every move: elbow + wrist pitch stays at 140° or less, shoulder +
-elbow at 190° or less, and every part at least 3 mm above the table.
-All joints at 0° is the arm straight up. Positive tips it forward.
+## Hardware
 
-## Simulator
+- MG90S servo (metal gears), 2 M2 self-tapping screws for its tabs
+- Finger B pivot: M3 x 20 screw and M3 nut (nut trap under the plate)
+- Horn screws: M2 x 8 for finger A's horn centre (it passes through the finger), plus the servo's own screws for the roll horn
+- Rubber or TPU on the jaw faces: about doubles the grip on smooth objects
 
-```
-python sim/run_sim.py
-```
+## Measure before printing (VERIFY in `claw.py`)
 
-Needs Python and g++ (on Windows: `winget install BrechtSanders.WinLibs.POSIX.UCRT`).
-It builds the arm code, then opens http://127.0.0.1:8765.
+- MG90S body size, tab height (`SV_TAB_TOP`), shaft position (`SV_SHAFT_FROM_END`) and horn seat height (`HORN_SEAT`)
+- Both horns: hub diameter and height, arm length and widths, arm thickness
+- Wrist pitch axis to the wrist-roll horn face: the design says 55 mm. If the real one differs, change `WRIST_LINK` in `esphome/components/desk_arm/config.h` and `rollFace` in `sim/viewer.html`
 
-- Press **wake** and wait for `DONE`, then use the sliders or type commands.
-- To use the on-screen controller, send `goto 200 0 80 -90` first (claw down,
-  above the table), then tick **Controller mode**. Drag the sticks, or use
-  WASD for the left one and the arrow keys for the right one.
-- **press STOP button** is the real stop button. Release it, then `wake`.
-- Type `#switch 1` to unplug the base switch and `#switch 0` to plug it back in.
-- To practise calibration, change the `HW` table in `sim/viewer.html`, for
-  example a servo that turns the wrong way.
+## Grip strength
 
-It does not model gravity, motor strength or objects.
-
-## Tests
-
-GitHub runs these on every push, and compiles the firmware for both ESP32s.
-
-```
-C=esphome/components/desk_arm
-g++ -std=gnu++17 -O2 -I $C test/arm_test.cpp $C/{config,kinematics,motion,robot,console}.cpp -o arm_test && ./arm_test
-```
+Each jaw pushes about 2.5 N at 4.8 V and 3.2 N at 6 V when the servo stalls.
+A 100 g object needs about 1.2 N per jaw on bare PLA, or 0.6 N with rubber
+pads. The gears don't lock, so the servo has to keep pushing to hold an object
+and will run warm on long holds.

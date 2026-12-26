@@ -53,7 +53,7 @@
   #pad .cap.held { fill:#6f7986; cursor:grabbing; }
   #pad .dish { fill:none; stroke:#4a515b; stroke-width:1; pointer-events:none; }
   #pad .btn { fill:#d9dce1; cursor:pointer; }
-  #pad .btn.held { fill:#f5c46b; }
+  #pad .btn.held, #pad .btn.on { fill:#f5c46b; }
   #pad text { fill:#c5cad2; font-size:4.2px; text-anchor:middle; pointer-events:none; }
 </style>
 </head>
@@ -102,7 +102,7 @@
         <text y="21.5">turn · up/down</text></g>
       <g class="stick" data-side="right" transform="translate(43 -8)">
         <circle class="well" r="15"/><g class="cap-g"><circle class="cap" r="9.5"/><circle class="dish" r="6"/></g>
-        <text y="21.5">claw · in/out</text></g>
+        <text y="21.5" id="rightlabel"></text></g>
       <circle class="btn" data-bit="1" cx="-12" cy="-35" r="4.2"/><text x="-12" y="-25.5">wake</text>
       <circle class="btn" data-bit="2" cx="0" cy="-35" r="4.2"/><text x="0" y="-25.5">home</text>
       <circle class="btn" data-bit="4" cx="12" cy="-35" r="4.2"/><text x="12" y="-25.5">rest</text>
@@ -169,7 +169,7 @@ es.onerror = () => { conn.textContent = 'not connected: is run_sim.py running?';
 es.onmessage = (e) => {
   const line = e.data;
   if (line.startsWith('@P ')) return onPulses(line);
-  if (line === '#RESET') { lastMs = null; setPadMode(false); setStop(false); return log('--- board reset (flash kept) ---', 'sim'); }
+  if (line === '#RESET') { lastMs = null; setPadMode(false); setWristMode(false); setStop(false); return log('--- board reset (flash kept) ---', 'sim'); }
   if (line === '#EXITED') return log('--- firmware process stopped ---', 'err');
   if (line.startsWith('> ')) return log(line, 'cmd');
   const cls = line.startsWith('ERR') ? 'err' : line.startsWith('STOP') ? 'stop'
@@ -181,6 +181,7 @@ es.onmessage = (e) => {
   if (pct) document.getElementById('speed').value = pct[1];  // blank if it isn't in the list
   if (line === 'DONE') ang.forEach((v, j) => setSlider(j, v));
   if (line.startsWith('Control: ')) setPadMode(line.includes('handheld'));
+  if (line.startsWith('Right stick: ')) setWristMode(line.includes('wrist'));
 };
 
 // "@P ms turret_deg motor_on switch us1..us5", 50 times a second. Servo motion
@@ -270,17 +271,30 @@ const pad = document.getElementById('pad'), padBox = document.getElementById('pa
 const stick = { left:[0, 0], right:[0, 0] };  // -1..1, right and up positive
 const TRAVEL = 6.5;       // mm the cap moves at full deflection
 const REACH = 18;         // mm of mouse movement for full deflection
-let padMode = false, held = 0, pressed = 0, padBusy = false;
+let padMode = false, wristMode = false, held = 0, pressed = 0, padBusy = false;
 
 function setPadMode(on) {
   padMode = padBox.checked = on;
   pad.classList.toggle('idle', !on);
-  document.getElementById('padhint').textContent = on
-    ? 'Drag a stick, or use WASD for the left one and the arrow keys for the right one.'
-    : 'The arm ignores the controller until Controller mode is on.';
+  showPadHint();
+}
+// The wake button switches the right stick between claw and wrist.
+function setWristMode(on) {
+  wristMode = on;
+  pad.querySelector('.btn[data-bit="1"]').classList.toggle('on', on);
+  document.getElementById('rightlabel').textContent = on ? 'roll · tilt' : 'claw · in/out';
+  showPadHint();
+}
+function showPadHint() {
+  document.getElementById('padhint').textContent = !padMode
+    ? 'The arm ignores the controller until Controller mode is on.'
+    : (wristMode ? 'The right stick tilts and rolls the wrist. Press wake again for the claw.'
+                 : 'Press wake to tilt and roll the wrist with the right stick.')
+      + ' Keys: WASD and the arrow keys.';
 }
 padBox.onchange = () => { setPadMode(padBox.checked); send('#controller ' + (padMode ? 1 : 0)); };
 setPadMode(false);
+setWristMode(false);
 
 function setStick(side, x, y) {
   const l = Math.max(1, Math.hypot(x, y));  // round gate, like the real stick

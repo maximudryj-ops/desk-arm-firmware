@@ -40,9 +40,8 @@ Calibration defaultCalibration() {
   c.version = CAL_VERSION;
   for (int j = 0; j < NUM_JOINTS; j++) {
     const JointConfig &d = JOINTS[j];
-    c.j[j] = {d.usAtZero, d.usPerDeg, d.minDeg, d.maxDeg, 0.0f, 0.0f};  // home and rest: straight up
+    c.j[j] = {d.usAtZero, d.usPerDeg, d.minDeg, d.maxDeg, HOME_POSE[j], 0.0f};  // rest: straight up
   }
-  c.j[GRIP].homeDeg = GRIP_HOME_DEG;
   c.switchDeg = HOME_SWITCH_DEG;
   c.baseDir = 1.0f;
   return c;

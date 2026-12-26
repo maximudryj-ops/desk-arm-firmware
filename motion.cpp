@@ -96,7 +96,10 @@ void Motion::jogJoint(int j, float amount) {
   JointState &s = js[j];
   float v = amount * maxVel(j), halt = s.pos + s.vel * fabsf(s.vel) / (2.0f * maxAcc(j));
   if (v != 0.0f) {
-    if (isArm(j) && (mode_ == Mode::JointPath || mode_ == Mode::LinePath)) return stop();
+    if (drives(j)) {  // a path brakes first; a stick move ends by itself
+      if (mode_ != Mode::Stick) stop();
+      return;
+    }
     float now[NUM_JOINTS], q[NUM_JOINTS];
     positions(now);
     positions(q);
