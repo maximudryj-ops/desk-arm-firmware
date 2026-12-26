@@ -1,5 +1,5 @@
-"""Desk arm simulator: builds the real firmware for the PC, runs it, and
-serves a 3D view at http://127.0.0.1:8765
+"""Desk arm simulator: builds the real arm code for the PC, runs it, and
+serves a 3D view with a virtual controller at http://127.0.0.1:8765
 
     python sim/run_sim.py              build if needed, start, open the browser
     python sim/run_sim.py --build      only build
@@ -21,39 +21,38 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SIM_DIR)
+CORE_DIR = os.path.join(ROOT, "esphome", "components", "desk_arm")
+# The arm code without its ESP32 and ESPHome parts.
+CORE = ["config", "kinematics", "motion", "robot", "console"]
 BUILD_DIR = os.path.join(SIM_DIR, "build")
 EXE = os.path.join(BUILD_DIR, "arm_sim.exe" if os.name == "nt" else "arm_sim")
 VIEWER = os.path.join(SIM_DIR, "viewer.html")
+INSTALL_GXX = "Install g++ with:\n  winget install BrechtSanders.WinLibs.POSIX.UCRT\nthen run this again."
 
 
 # ---------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------
 def find_gxx():
-    gxx = shutil.which("g++")
-    if gxx:
-        return gxx
-    # winget puts its command links here; this window's PATH may be older.
-    links = os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\WinGet\Links\g++.exe")
-    if os.path.exists(links):
-        return links
-    for pattern in [r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs*\mingw64\bin\g++.exe",
+    # A WinLibs one first: the g++ on the PATH may be an old one from another program.
+    # winget puts its command links in the first place; this window's PATH may not know it yet.
+    for pattern in [r"%LOCALAPPDATA%\Microsoft\WinGet\Links\g++.exe",
+                    r"%LOCALAPPDATA%\Microsoft\WinGet\Packages\BrechtSanders.WinLibs*\mingw64\bin\g++.exe",
                     r"C:\msys64\ucrt64\bin\g++.exe", r"C:\msys64\mingw64\bin\g++.exe"]:
         hits = glob.glob(os.path.expandvars(pattern))
         if hits:
             return hits[0]
-    return None
+    return shutil.which("g++")
 
 
 def sources():
-    return (glob.glob(os.path.join(ROOT, "src", "*.cpp"))
-            + glob.glob(os.path.join(SIM_DIR, "host", "*.cpp")))
+    return [os.path.join(CORE_DIR, n + ".cpp") for n in CORE] + [os.path.join(SIM_DIR, "sim_main.cpp")]
 
 
 def needs_build():
     if not os.path.exists(EXE):
         return True
-    deps = sources() + glob.glob(os.path.join(ROOT, "src", "*.h")) + glob.glob(os.path.join(SIM_DIR, "shim", "*.h"))
+    deps = sources() + glob.glob(os.path.join(CORE_DIR, "*.h"))
     exe_time = os.path.getmtime(EXE)
     return any(os.path.getmtime(p) > exe_time for p in deps)
 
@@ -63,12 +62,10 @@ def build(force=False):
         return True
     gxx = find_gxx()
     if not gxx:
-        print("ERROR: g++ not found. Install it with:\n  winget install BrechtSanders.WinLibs.POSIX.UCRT")
+        print("ERROR: g++ not found. " + INSTALL_GXX)
         return False
     os.makedirs(BUILD_DIR, exist_ok=True)
-    cmd = [gxx, "-std=gnu++17", "-O2", "-Wall",
-           "-I", os.path.join(SIM_DIR, "shim"), "-I", os.path.join(ROOT, "src"),
-           *sources(), "-o", EXE, "-static"]
+    cmd = [gxx, "-std=gnu++17", "-O2", "-Wall", "-I", CORE_DIR, *sources(), "-o", EXE, "-static"]
     if os.name == "nt":
         cmd.append("-lwinmm")
     print("Building simulator ...")
@@ -76,7 +73,7 @@ def build(force=False):
     env["PATH"] = os.path.dirname(gxx) + os.pathsep + env.get("PATH", "")
     result = subprocess.run(cmd, env=env)
     if result.returncode != 0:
-        print("ERROR: build failed")
+        print("ERROR: build failed with " + gxx + "\nIt may be too old. " + INSTALL_GXX)
         return False
     print("Built", os.path.relpath(EXE, ROOT))
     return True
@@ -93,7 +90,7 @@ class Board:
         self.history = []  # recent serial lines for new browser tabs
 
     def start(self):
-        env = dict(os.environ, SIM_NVS_DIR=BUILD_DIR)
+        env = dict(os.environ, SIM_FLASH_DIR=BUILD_DIR)
         self.proc = subprocess.Popen([EXE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1, env=env, cwd=BUILD_DIR)
         threading.Thread(target=self._pump, args=(self.proc,), daemon=True).start()
@@ -110,11 +107,13 @@ class Board:
         self.start()
 
     def send(self, line):
-        with self.lock:
+        with self.lock:  # one whole line at a time: every browser request has its own thread
             proc = self.proc
-        if proc and proc.poll() is None:
+            if not proc or proc.poll() is not None:
+                return
             proc.stdin.write(line.strip() + "\n")
             proc.stdin.flush()
+        if not line.startswith("#pad"):  # 20 a second would bury the log
             self.broadcast("> " + line.strip())
 
     def _pump(self, proc):

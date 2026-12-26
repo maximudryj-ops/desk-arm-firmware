@@ -40,7 +40,7 @@ the teeth stay in mesh (0.07 mm gap on each side). The jaws open from 1 mm to
 
 - MG90S body size, tab height (`SV_TAB_TOP`), shaft position (`SV_SHAFT_FROM_END`) and horn seat height (`HORN_SEAT`)
 - Both horns: hub diameter and height, arm length and widths, arm thickness
-- Where the wrist-roll horn face sits relative to the wrist pitch axis, for the kinematics and the simulator (`rollFace` in `sim/viewer.html`, currently a guess of 45 mm)
+- Wrist pitch axis to the wrist-roll horn face: the design says 55 mm. If the real one differs, change `WRIST_LINK` in `esphome/components/desk_arm/config.h` and `rollFace` in `sim/viewer.html`
 
 ## Grip strength
 
