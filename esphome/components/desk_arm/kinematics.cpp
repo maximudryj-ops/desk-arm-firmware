@@ -1,5 +1,5 @@
 #include "kinematics.h"
-#include <math.h>
+#include <cmath>
 #include <initializer_list>
 
 namespace deskarm {

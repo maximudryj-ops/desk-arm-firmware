@@ -3,7 +3,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <algorithm>
-#include <cmath>
+#include <cstdio>
 #include "console.h"
 
 namespace esphome {
@@ -140,7 +140,9 @@ std::string DeskArm::position_text() {
   float q[NUM_JOINTS];
   robot_.motion.positions(q);
   ToolPose p = forwardKin(q);
-  return str_sprintf("x %.0f, y %.0f, z %.0f mm, pitch %.0f°", p.x, p.y, p.z, p.pitch);
+  char text[64];
+  snprintf(text, sizeof text, "x %.0f, y %.0f, z %.0f mm, pitch %.0f°", p.x, p.y, p.z, p.pitch);
+  return text;
 }
 std::string DeskArm::last_message() {
   LockGuard guard(lock_);

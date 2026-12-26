@@ -1,6 +1,6 @@
 #include "console.h"
 #include <ctype.h>
-#include <math.h>
+#include <cmath>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,7 +37,7 @@ static int parseJoint(const char *t) {
 static bool parseNumber(const char *t, float &out) {
   char *end;
   out = strtof(t, &end);
-  return end != t && *end == '\0' && isfinite(out);
+  return end != t && *end == '\0' && std::isfinite(out);
 }
 
 static void changed(Robot &r) { r.say("   changed, not saved yet: send 'save'"); }

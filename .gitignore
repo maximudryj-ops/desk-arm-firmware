@@ -1,7 +1,6 @@
-.pio/
-.vscode/
 sim/build/
-
-# ESPHome
-esphome/secrets.yaml
+arm_test
+__pycache__/
 esphome/.esphome/
+esphome/secrets.yaml
+esphome/.gitignore

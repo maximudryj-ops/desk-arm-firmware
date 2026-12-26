@@ -1,5 +1,5 @@
 #include "motion.h"
-#include <math.h>
+#include <cmath>
 #include <algorithm>
 
 namespace deskarm {
@@ -356,7 +356,7 @@ bool Motion::stepPath(float dt, float q[NUM_JOINTS]) {
       s_ = s;
       if (s_ >= len_) {
         mode_ = Mode::Ramp;
-        if (!isnan(gripAfter_)) moveJoint(GRIP, gripAfter_);
+        if (!std::isnan(gripAfter_)) moveJoint(GRIP, gripAfter_);
       }
       return true;
     }

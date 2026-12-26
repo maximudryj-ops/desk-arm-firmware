@@ -110,13 +110,14 @@ class Board:
         self.start()
 
     def send(self, line):
-        with self.lock:
+        with self.lock:  # one whole line at a time: every browser request has its own thread
             proc = self.proc
-        if proc and proc.poll() is None:
+            if not proc or proc.poll() is not None:
+                return
             proc.stdin.write(line.strip() + "\n")
             proc.stdin.flush()
-            if not line.startswith("#pad"):  # 20 a second would bury the log
-                self.broadcast("> " + line.strip())
+        if not line.startswith("#pad"):  # 20 a second would bury the log
+            self.broadcast("> " + line.strip())
 
     def _pump(self, proc):
         for line in proc.stdout:

@@ -1,5 +1,5 @@
 #include "config.h"
-#include <math.h>
+#include <cmath>
 
 namespace deskarm {
 
@@ -49,12 +49,12 @@ Calibration defaultCalibration() {
 }
 
 bool validCalibration(const Calibration &c) {
-  if (c.version != CAL_VERSION || fabsf(c.baseDir) != 1.0f || !isfinite(c.switchDeg)) return false;
+  if (c.version != CAL_VERSION || fabsf(c.baseDir) != 1.0f || !std::isfinite(c.switchDeg)) return false;
   for (int j = 0; j < NUM_JOINTS; j++) {
     const JointCal &k = c.j[j];
     if (!(k.minDeg >= JOINTS[j].minDeg && k.maxDeg <= JOINTS[j].maxDeg && k.minDeg < k.maxDeg)) return false;
-    if (j != BASE && !(isfinite(k.usAtZero) && fabsf(k.usPerDeg) >= 3.0f && fabsf(k.usPerDeg) <= 20.0f)) return false;
-    if (!isfinite(k.homeDeg) || !isfinite(k.restDeg)) return false;
+    if (j != BASE && !(std::isfinite(k.usAtZero) && fabsf(k.usPerDeg) >= 3.0f && fabsf(k.usPerDeg) <= 20.0f)) return false;
+    if (!std::isfinite(k.homeDeg) || !std::isfinite(k.restDeg)) return false;
   }
   return true;
 }

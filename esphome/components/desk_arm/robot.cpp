@@ -1,5 +1,5 @@
 #include "robot.h"
-#include <math.h>
+#include <cmath>
 #include <stdarg.h>
 #include <stdio.h>
 
@@ -292,12 +292,12 @@ bool Robot::goTo(float x, float y, float z, float pitch, bool straight) {
     return false;
   }
   ToolPose t{x, y, z, pitch};
-  if (straight && isnan(pitch)) {
+  if (straight && std::isnan(pitch)) {
     float q[NUM_JOINTS];
     motion.targets(q);
     t.pitch = forwardKin(q).pitch;
   }
-  Problem p = straight ? motion.lineTo(t) : motion.goTo(t, !isnan(pitch));
+  Problem p = straight ? motion.lineTo(t) : motion.goTo(t, !std::isnan(pitch));
   if (p != Problem::None) say("ERR x %.0f y %.0f z %.0f: %s", x, y, z, problemText(p));
   else say("OK going to x %.1f y %.1f z %.1f pitch %.1f", x, y, z, t.pitch);
   return p == Problem::None;
