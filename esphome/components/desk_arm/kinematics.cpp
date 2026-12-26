@@ -1,11 +1,10 @@
 #include "kinematics.h"
 #include <math.h>
+#include <initializer_list>
 
-static const float D2R = 0.017453293f;
-static const float R2D = 57.29578f;
+namespace deskarm {
 
-// Wrist pitch axis to grip point, along the claw.
-static const float TOOL = ARM_ROLL_FACE + ARM_GRIP_FROM_FACE;
+static const float D2R = 0.017453293f, R2D = 57.29578f;
 
 static float wrap180(float d) {
   while (d > 180.0f) d -= 360.0f;
@@ -13,104 +12,144 @@ static float wrap180(float d) {
   return d;
 }
 
-// Angles here are measured from straight up, tipping toward +X of the arm's
-// own plane (the plane the yaw joint turns). phi = shoulder + elbow + wpitch
-// is the claw's direction in that plane.
-ToolPose forwardKin(const float q[NUM_JOINTS]) {
-  float s = q[1] * D2R, se = (q[1] + q[2]) * D2R, phi = (q[1] + q[2] + q[3]) * D2R;
-  // In the arm plane: a = along the plane, z = height. The roll axis is
-  // offset sideways by ARM_ROLL_Y, which doesn't depend on the pitch joints.
-  float a = ARM_UPPER * sinf(s) + ARM_FORE * sinf(se) + TOOL * sinf(phi);
-  float z = ARM_SHOULDER_Z + ARM_UPPER * cosf(s) + ARM_FORE * cosf(se) + TOOL * cosf(phi);
-  float c = cosf(q[0] * D2R), n = sinf(q[0] * D2R);
-  ToolPose p;
-  p.x = a * c - ARM_ROLL_Y * n;
-  p.y = a * n + ARM_ROLL_Y * c;
-  p.z = z;
-  // Pitch is measured from "forward", which is away from the base: +a when
-  // the grip point is in front of the yaw axis, -a when the arm reaches back.
-  float phiDeg = q[1] + q[2] + q[3];
-  p.pitch = wrap180(a >= 0.0f ? 90.0f - phiDeg : 90.0f + phiDeg);
-  return p;
+// ---------------------------------------------------------------------------
+// Joint angles -> position
+// ---------------------------------------------------------------------------
+PlanePose planeKin(const float q[NUM_JOINTS]) {
+  float s = q[SHOULDER] * D2R, e = s + q[ELBOW] * D2R, w = e + q[WPITCH] * D2R;
+  return {UPPER_ARM * sinf(s) + FOREARM * sinf(e) + TOOL * sinf(w),
+          SHOULDER_Z + UPPER_ARM * cosf(s) + FOREARM * cosf(e) + TOOL * cosf(w),
+          q[SHOULDER] + q[ELBOW] + q[WPITCH]};
 }
 
-static bool within(const JointRange& lim, const float q[4]) {
-  for (int j = 0; j < 4; j++)
-    if (q[j] < lim.lo[j] - 0.01f || q[j] > lim.hi[j] + 0.01f) return false;
+ToolPose forwardKin(const float q[NUM_JOINTS]) {
+  PlanePose p = planeKin(q);
+  float c = cosf(q[BASE] * D2R), s = sinf(q[BASE] * D2R);
+  // "Level" points away from the turret, so it flips when the arm leans back.
+  float pitch = p.a >= 0.0f ? 90.0f - p.phi : 90.0f + p.phi;
+  return {p.a * c - SIDE_OFFSET * s, p.a * s + SIDE_OFFSET * c, p.z, wrap180(pitch)};
+}
+
+// ---------------------------------------------------------------------------
+// Position -> joint angles
+// ---------------------------------------------------------------------------
+bool planeInverse(const PlanePose &p, float q[NUM_JOINTS]) {
+  // Step back from the jaws to the wrist, then solve the triangle made by the
+  // upper arm, the forearm and the shoulder-to-wrist line.
+  float a = p.a - TOOL * sinf(p.phi * D2R);
+  float z = p.z - SHOULDER_Z - TOOL * cosf(p.phi * D2R);
+  float c = (a * a + z * z - UPPER_ARM * UPPER_ARM - FOREARM * FOREARM) / (2.0f * UPPER_ARM * FOREARM);
+  if (!(c >= -1.0001f && c <= 1.0001f)) return false;  // the slack is for rounding
+  float e = acosf(fminf(1.0f, fmaxf(-1.0f, c)));       // the elbow only bends forward
+  float s = atan2f(a, z) - atan2f(FOREARM * sinf(e), UPPER_ARM + FOREARM * cosf(e));
+  q[SHOULDER] = wrap180(s * R2D);
+  q[ELBOW] = e * R2D;
+  q[WPITCH] = wrap180(p.phi - q[SHOULDER] - q[ELBOW]);
   return true;
 }
 
-IkStatus inverseKin(const ToolPose& t, const JointRange& lim,
-                    const float near[NUM_JOINTS], float q[NUM_JOINTS]) {
-  float r2 = t.x * t.x + t.y * t.y - ARM_ROLL_Y * ARM_ROLL_Y;
-  if (r2 < 0.0f) return IkStatus::OutOfReach;  // inside the roll offset circle
+Problem inverseKin(const ToolPose &t, const Calibration &cal, const float near[NUM_JOINTS], float q[NUM_JOINTS]) {
+  float r2 = t.x * t.x + t.y * t.y - SIDE_OFFSET * SIDE_OFFSET;
+  if (!(r2 >= 0.0f)) return Problem::OutOfReach;
   float r = sqrtf(r2);
-  float heading = atan2f(t.y, t.x);
-
-  bool anyShape = false, found = false;
-  float best[4] = {0, 0, 0, 0}, bestCost = 0.0f;
-
-  // Two ways to face the point (reach forward, or turn round and lean back)
-  // times two elbow bends (elbow above or below the shoulder-wrist line).
-  for (int facing = 0; facing < 2; facing++) {
-    float a = facing == 0 ? r : -r;
-    float yaw = wrap180((heading - atan2f(ARM_ROLL_Y, a)) * R2D);
-    // Claw direction in the arm plane, from straight up toward +a.
-    float phi = (facing == 0 ? 90.0f - t.pitch : t.pitch - 90.0f) * D2R;
-    float wa = a - TOOL * sinf(phi);
-    float wz = t.z - ARM_SHOULDER_Z - TOOL * cosf(phi);
-    float d2 = wa * wa + wz * wz;
-    float ce = (d2 - ARM_UPPER * ARM_UPPER - ARM_FORE * ARM_FORE) / (2.0f * ARM_UPPER * ARM_FORE);
-    // Allow a hair past fully stretched or folded for float rounding.
-    if (ce < -1.0001f || ce > 1.0001f) continue;
-    ce = fminf(1.0f, fmaxf(-1.0f, ce));
-    for (int bend = 0; bend < 2; bend++) {
-      anyShape = true;
-      float e = (bend == 0 ? 1.0f : -1.0f) * acosf(ce);
-      float s = atan2f(wa, wz) - atan2f(ARM_FORE * sinf(e), ARM_UPPER + ARM_FORE * cosf(e));
-      float c[4] = {yaw, wrap180(s * R2D), e * R2D, 0.0f};
-      c[3] = wrap180(phi * R2D - c[1] - c[2]);
-      if (!within(lim, c)) continue;
-      float cost = 0.0f;
-      for (int j = 0; j < 4; j++) cost += fabsf(c[j] - near[j]);
-      if (!found || cost < bestCost) {
-        found = true;
-        bestCost = cost;
-        for (int j = 0; j < 4; j++) best[j] = c[j];
-      }
+  Problem why = Problem::OutOfReach;
+  float bestCost = -1.0f;
+  // Two ways to face a point: turn to it, or turn away and lean back over.
+  for (float side : {1.0f, -1.0f}) {
+    float a = side * r, c[NUM_JOINTS];
+    for (int j = 0; j < NUM_JOINTS; j++) c[j] = near[j];
+    c[BASE] = wrap180((atan2f(t.y, t.x) - atan2f(SIDE_OFFSET, a)) * R2D);
+    if (!planeInverse({a, t.z, side * (90.0f - t.pitch)}, c)) continue;
+    Problem p = Problem::None;
+    float cost = 0.0f;
+    for (int j = BASE; j <= WPITCH; j++) {
+      if (c[j] < cal.j[j].minDeg - 0.01f || c[j] > cal.j[j].maxDeg + 0.01f) p = Problem::JointLimit;
+      cost += fabsf(c[j] - near[j]);
     }
+    if (p == Problem::None) p = checkPose(c, near);
+    if (p != Problem::None) {
+      if (why == Problem::OutOfReach || p != Problem::JointLimit) why = p;
+      continue;
+    }
+    if (bestCost >= 0.0f && cost >= bestCost) continue;
+    bestCost = cost;
+    for (int j = 0; j < NUM_JOINTS; j++) q[j] = c[j];
   }
-  if (!found) return anyShape ? IkStatus::OutOfLimits : IkStatus::OutOfReach;
-  for (int j = 0; j < 4; j++) q[j] = best[j];
-  return IkStatus::Ok;
+  return bestCost >= 0.0f ? Problem::None : why;
 }
 
-IkStatus inverseKinAnyPitch(const ToolPose& t, const JointRange& lim,
-                            const float near[NUM_JOINTS], float q[NUM_JOINTS],
-                            float* pitchUsed) {
-  float start = roundf(fminf(90.0f, fmaxf(-90.0f, t.pitch)));
-  IkStatus worst = IkStatus::OutOfReach;
-  for (int k = 0; k <= 360; k++) {
-    // start, start+1, start-1, start+2, ...
-    float p = start + ((k & 1) ? (k + 1) / 2 : -(k / 2));
-    if (p < -90.0f || p > 90.0f) continue;
-    ToolPose tp = t;
-    tp.pitch = p;
-    IkStatus s = inverseKin(tp, lim, near, q);
-    if (s == IkStatus::Ok) {
-      if (pitchUsed) *pitchUsed = p;
-      return s;
+Problem inverseKinAnyPitch(ToolPose &t, const Calibration &cal, const float near[NUM_JOINTS], float q[NUM_JOINTS]) {
+  const float start = roundf(fminf(90.0f, fmaxf(-90.0f, t.pitch)));
+  Problem why = Problem::OutOfReach;
+  for (int k = 0; k <= 360; k++) {  // start, start+1, start-1, start+2, ...
+    float pitch = start + ((k & 1) ? (k + 1) / 2 : -(k / 2));
+    if (pitch < -90.0f || pitch > 90.0f) continue;
+    Problem p = inverseKin({t.x, t.y, t.z, pitch}, cal, near, q);
+    if (p == Problem::None) {
+      t.pitch = pitch;
+      return p;
     }
-    if (s == IkStatus::OutOfLimits) worst = s;
+    if (p != Problem::OutOfReach) why = p;
   }
-  return worst;
+  return why;
 }
 
-const char* ikStatusText(IkStatus s) {
-  switch (s) {
-    case IkStatus::Ok: return "ok";
-    case IkStatus::OutOfReach: return "out of reach";
-    case IkStatus::OutOfLimits: return "needs a joint past its limits";
+// ---------------------------------------------------------------------------
+// Safety checks
+// ---------------------------------------------------------------------------
+// Outline of the claw and fingers, slightly larger than the CAD (mm): across,
+// thickness, and distance from the roll horn face.
+struct Pt { float x, y, d; };
+static const Pt CLAW[] = {{25, -7.5f, 3},  {25, 16.5f, 3},  {25, -7.5f, 43}, {25, 16.5f, 43}, {22, -6, 46}, {22, 12, 46}};
+// Finger B when closed; finger A is its mirror image. Pivot at (11.25, 32).
+static const Pt FINGER[] = {{23.7f, 0, 32}, {20.3f, 0, 53}, {8.5f, 0, 82}, {0.5f, 0, 82}};
+static const float FINGER_Y[] = {-14.3f, -1.3f};
+
+float lowestPoint(const float q[NUM_JOINTS]) {
+  float s = q[SHOULDER] * D2R, e = s + q[ELBOW] * D2R, w = e + q[WPITCH] * D2R;
+  float cw = cosf(w), sw = sinf(w), cr = cosf(q[WROLL] * D2R), sr = sinf(q[WROLL] * D2R);
+  float elbow = SHOULDER_Z + UPPER_ARM * cosf(s);
+  float wrist = elbow + FOREARM * cosf(e);
+  float low = fminf(elbow - 31.0f, wrist - 20.0f);  // the round housings at the elbow and wrist
+  // A point 'along' mm past the wrist axis and 'side' mm towards the front.
+  auto link = [&](float side, float along) { low = fminf(low, wrist + along * cw - side * sw); };
+  for (float sgn : {1.0f, -1.0f}) {
+    link(sgn * 15.0f, 27.0f);  // wrist link
+    link(sgn * 10.0f, 40.0f);
+    link(sgn * 6.0f, 52.0f);
+    for (const Pt &p : CLAW) link(sgn * p.x * cr - p.y * sr, WRIST_LINK + p.d);
+    float g = q[GRIP] * D2R, cg = cosf(g), sg = sinf(g);
+    for (const Pt &p : FINGER) {
+      float dx = p.x - 11.25f, dd = p.d - 32.0f;
+      float x = sgn * (11.25f + dx * cg + dd * sg), d = 32.0f + dd * cg - dx * sg;
+      for (float y : FINGER_Y) link(x * cr - y * sr, WRIST_LINK + d);
+    }
+  }
+  return low;
+}
+
+Problem checkPose(const float q[NUM_JOINTS], const float from[NUM_JOINTS]) {
+  const float slack = 0.01f;  // rounding
+  if (q[ELBOW] + q[WPITCH] > fmaxf(MAX_ELBOW_PLUS_WRIST + slack, from[ELBOW] + from[WPITCH]))
+    return Problem::FoldElbowWrist;
+  if (q[SHOULDER] + q[ELBOW] > fmaxf(MAX_SHOULDER_PLUS_ELBOW + slack, from[SHOULDER] + from[ELBOW]))
+    return Problem::FoldShoulderElbow;
+  float low = lowestPoint(q);
+  if (low < TABLE_CLEARANCE - slack && low < lowestPoint(from)) return Problem::Table;
+  return Problem::None;
+}
+
+const char *problemText(Problem p) {
+  switch (p) {
+    case Problem::None: return "ok";
+    case Problem::OutOfReach: return "out of reach";
+    case Problem::JointLimit: return "needs a joint past its limit";
+    case Problem::FoldElbowWrist: return "elbow + wrist pitch would pass 140 deg";
+    case Problem::FoldShoulderElbow: return "shoulder + elbow would pass 190 deg";
+    case Problem::Table: return "the arm would touch the table";
+    case Problem::TooClose: return "the straight line passes too close to the turret axis";
   }
   return "?";
 }
+
+}  // namespace deskarm

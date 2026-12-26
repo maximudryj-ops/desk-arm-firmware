@@ -1,35 +1,62 @@
 #include "config.h"
 #include <math.h>
 
-// Channels 0-5: yaw, shoulder, elbow, wrist pitch, wrist roll, gripper.
-// Pitch limits of +/-45 deg match the CAD clash checks (a test, not a proven
-// travel limit). Shoulder and elbow are the slowest: they carry the most load.
-const JointDefaults JOINT_DEFAULTS[NUM_JOINTS] = {
-  // name       ch  usAtZero usPerDeg  min   max  home rest  vel   acc
-  {"yaw",       0,  1500.0f, 11.11f, -90.0f, 90.0f, 0.0f, 0.0f, 45.0f,  90.0f},  // MG996R
-  {"shoulder",  1,  1500.0f,  7.41f, -45.0f, 45.0f, 0.0f, 0.0f, 30.0f,  60.0f},  // DS3235 (180 or 270? VERIFY)
-  {"elbow",     2,  1500.0f,  7.41f, -45.0f, 45.0f, 0.0f, 0.0f, 40.0f,  80.0f},  // DS3218 (180 or 270? VERIFY)
-  {"wpitch",    3,  1500.0f, 11.11f, -45.0f, 45.0f, 0.0f, 0.0f, 60.0f, 120.0f},  // MG996R
-  {"wroll",     4,  1500.0f, 11.11f, -90.0f, 90.0f, 0.0f, 0.0f, 90.0f, 180.0f},  // SG90
-  // Two-finger claw (cad/claw.py), MG90S driving finger A 1:1.
-  // 0 = jaws closed with a 1 mm gap, 35 = fully open. Never command below 0:
-  // the jaws would push into each other and stall the servo.
-  {"grip",      5,  1500.0f, 11.11f,   0.0f, 35.0f, 10.0f, 0.0f, 90.0f, 180.0f},  // MG90S (VERIFY zero)
+namespace deskarm {
+
+// 270 deg servos: 2000 us / 270 deg = 7.41 us/deg. 180 deg servos: 11.11.
+const JointConfig JOINTS[NUM_JOINTS] = {
+    // name        min      max    vel    acc   us@0   us/deg
+    {"base",     -170.0f, 170.0f, 60.0f, 120.0f,    0.0f,  0.0f},   // NEMA 17 + TMC2209
+    {"shoulder",  -45.0f,  95.0f, 30.0f,  60.0f, 1500.0f,  7.41f},  // DS3235MG, 270 deg
+    {"elbow",       0.0f, 120.0f, 40.0f,  80.0f, 1500.0f,  7.41f},  // DS3218, 270 deg
+    {"wpitch",    -90.0f,  90.0f, 60.0f, 120.0f, 1500.0f,  7.41f},  // DS3218, 270 deg
+    {"wroll",     -90.0f,  90.0f, 90.0f, 180.0f, 1500.0f, 11.11f},  // MG90S, 180 deg
+    {"grip",        0.0f,  35.0f, 90.0f, 180.0f, 1500.0f, 11.11f},  // MG90S, 180 deg
 };
 
+// Jaw geometry from cad/claw.py, mm: finger pivot to the claw's centre line,
+// and pivot to the inner front corner of the jaw pad (across, along).
+static const float PIVOT_X = 11.25f, PAD_DX = 10.75f, PAD_DY = 50.0f;
+
 float gripGapMm(float deg) {
-  float t = deg * 0.017453293f;  // to radians
-  return 2.0f * (GRIP_PIVOT_X - GRIP_TIP_DX * cosf(t) + GRIP_TIP_DY * sinf(t));
+  float t = deg * 0.017453293f;
+  return 2.0f * (PIVOT_X - PAD_DX * cosf(t) + PAD_DY * sinf(t));
 }
 
 float gripDegForGap(float mm) {
-  // Gap rises steadily with angle over 0..35 deg, so bisection is safe.
-  float lo = GRIP_CLOSED_DEG, hi = GRIP_OPEN_DEG;
+  // The gap only grows with the angle, so halve the interval until it fits.
+  float lo = JOINTS[GRIP].minDeg, hi = JOINTS[GRIP].maxDeg;
   if (mm <= gripGapMm(lo)) return lo;
   if (mm >= gripGapMm(hi)) return hi;
-  for (int i = 0; i < 30; i++) {
+  for (int i = 0; i < 24; i++) {
     float mid = 0.5f * (lo + hi);
-    if (gripGapMm(mid) < mm) lo = mid; else hi = mid;
+    (gripGapMm(mid) < mm ? lo : hi) = mid;
   }
   return 0.5f * (lo + hi);
 }
+
+Calibration defaultCalibration() {
+  Calibration c{};
+  c.version = CAL_VERSION;
+  for (int j = 0; j < NUM_JOINTS; j++) {
+    const JointConfig &d = JOINTS[j];
+    c.j[j] = {d.usAtZero, d.usPerDeg, d.minDeg, d.maxDeg, 0.0f, 0.0f};  // home and rest: straight up
+  }
+  c.j[GRIP].homeDeg = GRIP_HOME_DEG;
+  c.switchDeg = HOME_SWITCH_DEG;
+  c.baseDir = 1.0f;
+  return c;
+}
+
+bool validCalibration(const Calibration &c) {
+  if (c.version != CAL_VERSION || fabsf(c.baseDir) != 1.0f || !isfinite(c.switchDeg)) return false;
+  for (int j = 0; j < NUM_JOINTS; j++) {
+    const JointCal &k = c.j[j];
+    if (!(k.minDeg >= JOINTS[j].minDeg && k.maxDeg <= JOINTS[j].maxDeg && k.minDeg < k.maxDeg)) return false;
+    if (j != BASE && !(isfinite(k.usAtZero) && fabsf(k.usPerDeg) >= 3.0f && fabsf(k.usPerDeg) <= 20.0f)) return false;
+    if (!isfinite(k.homeDeg) || !isfinite(k.restDeg)) return false;
+  }
+  return true;
+}
+
+}  // namespace deskarm

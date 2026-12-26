@@ -1,5 +1,6 @@
-# Desk arm: ESP32 + PCA9685 + 6 servos, as an ESPHome device.
-# Full guide: esphome/README.md
+# Desk arm as an ESPHome device: base stepper (TMC2209), five servos (PCA9685),
+# Home Assistant controls and the handheld controller link.
+# Guide: esphome/README.md. Sizes, limits, speeds: components/desk_arm/config.h
 #
 # Flash it with ESPHome Device Builder (or `esphome run desk-arm.yaml`).
 # Before the first flash: copy secrets.example.yaml to secrets.yaml, and put
@@ -25,23 +26,54 @@ esphome:
 esp32:
   board: esp32dev
   framework:
-    type: arduino
+    type: esp-idf
 
-# The arm code, wrapped as a local ESPHome component (components/desk_arm).
+# The arm code (components/desk_arm).
 external_components:
   - source:
       type: local
       path: components
     components: [desk_arm]
 
+# Wiring. Matches the Wiring tab of the design document.
+i2c:
+  sda: GPIO21
+  scl: GPIO22
+  frequency: 400kHz
+
 desk_arm:
   id: arm
+  address: 0x40          # PCA9685
+  step_pin: GPIO25       # TMC2209 STEP
+  dir_pin: GPIO26        # TMC2209 DIR
+  enable_pin:            # TMC2209 EN, low = on
+    number: GPIO33
+    inverted: true
+  switch_pin:            # base limit switch: C to GND, NC here. High = pressed or broken wire
+    number: GPIO32
+    mode: INPUT_PULLUP
+  stop_pin:              # stop button to GND (normally open)
+    number: GPIO27
+    mode: INPUT_PULLUP
+    inverted: true
 
 logger:
 
 api:
   encryption:
     key: !secret arm_api_key
+  actions:
+    # For automations: esphome.desk_arm_move_jaws puts the middle of the jaws at
+    # x, y, z (mm). pitch: 0 = level, -90 = straight down. straight: in a line.
+    - action: move_jaws
+      variables:
+        x: float
+        y: float
+        z: float
+        pitch: float
+        straight: bool
+      then:
+        - lambda: id(arm).go_to(x, y, z, pitch, straight);
 
 ota:
   - platform: esphome
@@ -88,71 +120,72 @@ button:
     name: "Wake"
     icon: mdi:power
     on_press:
-      - lambda: id(arm).ha_wake();
+      - lambda: id(arm).wake();
   - platform: template
     name: "Home"
     icon: mdi:home
     on_press:
-      - lambda: id(arm).ha_home();
+      - lambda: id(arm).home();
   - platform: template
     name: "Rest"
     icon: mdi:sleep
     on_press:
-      - lambda: id(arm).ha_rest();
+      - lambda: id(arm).rest();
   - platform: template
     name: "Stop"
     icon: mdi:stop
     on_press:
       - lambda: id(arm).stop();
 
-# One slider per joint. The ranges match the soft limits in
-# components/desk_arm/config.cpp; the arm clamps to its limits anyway.
+# One slider per joint. The ranges are the design limits, the same as JOINTS in
+# components/desk_arm/config.cpp. The arm also stops short of folding into
+# itself or touching the table, so a slider can jump back to a smaller angle.
 number:
   - platform: template
     name: "Base"
     icon: mdi:rotate-360
+    unit_of_measurement: "°"
+    min_value: -170
+    max_value: 170
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(0);
+    set_action:
+      - lambda: id(arm).move_joint(0, x);
+  - platform: template
+    name: "Shoulder"
+    unit_of_measurement: "°"
+    min_value: -45
+    max_value: 95
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(1);
+    set_action:
+      - lambda: id(arm).move_joint(1, x);
+  - platform: template
+    name: "Elbow"
+    unit_of_measurement: "°"
+    min_value: 0
+    max_value: 120
+    step: 1
+    mode: slider
+    update_interval: 1s
+    lambda: return id(arm).joint_target(2);
+    set_action:
+      - lambda: id(arm).move_joint(2, x);
+  - platform: template
+    name: "Wrist pitch"
     unit_of_measurement: "°"
     min_value: -90
     max_value: 90
     step: 1
     mode: slider
     update_interval: 1s
-    lambda: return id(arm).joint_target(0);
-    set_action:
-      - lambda: id(arm).ha_move(0, x);
-  - platform: template
-    name: "Shoulder"
-    unit_of_measurement: "°"
-    min_value: -45
-    max_value: 45
-    step: 1
-    mode: slider
-    update_interval: 1s
-    lambda: return id(arm).joint_target(1);
-    set_action:
-      - lambda: id(arm).ha_move(1, x);
-  - platform: template
-    name: "Elbow"
-    unit_of_measurement: "°"
-    min_value: -45
-    max_value: 45
-    step: 1
-    mode: slider
-    update_interval: 1s
-    lambda: return id(arm).joint_target(2);
-    set_action:
-      - lambda: id(arm).ha_move(2, x);
-  - platform: template
-    name: "Wrist pitch"
-    unit_of_measurement: "°"
-    min_value: -45
-    max_value: 45
-    step: 1
-    mode: slider
-    update_interval: 1s
     lambda: return id(arm).joint_target(3);
     set_action:
-      - lambda: id(arm).ha_move(3, x);
+      - lambda: id(arm).move_joint(3, x);
   - platform: template
     name: "Wrist roll"
     unit_of_measurement: "°"
@@ -163,7 +196,7 @@ number:
     update_interval: 1s
     lambda: return id(arm).joint_target(4);
     set_action:
-      - lambda: id(arm).ha_move(4, x);
+      - lambda: id(arm).move_joint(4, x);
   - platform: template
     name: "Claw"
     icon: mdi:hand-back-left
@@ -176,7 +209,7 @@ number:
     update_interval: 1s
     lambda: return id(arm).joint_target(5);
     set_action:
-      - lambda: id(arm).ha_move(5, x);
+      - lambda: id(arm).move_joint(5, x);
   - platform: template
     name: "Speed"
     icon: mdi:speedometer
@@ -188,7 +221,7 @@ number:
     update_interval: 5s
     lambda: return id(arm).speed_pct();
     set_action:
-      - lambda: id(arm).ha_speed(x);
+      - lambda: id(arm).set_speed(x);
 
 text_sensor:
   - platform: template
@@ -196,6 +229,27 @@ text_sensor:
     icon: mdi:robot-industrial
     update_interval: 1s
     lambda: return id(arm).state_text();
+  - platform: template
+    name: "Jaw position"
+    icon: mdi:axis-arrow
+    update_interval: 1s
+    lambda: return id(arm).position_text();
+  - platform: template
+    name: "Message"
+    icon: mdi:message-text
+    update_interval: 1s
+    lambda: return id(arm).last_message();
+
+# Typed commands for calibration and testing, e.g. "goto 200 0 80 -90". The
+# answer shows in Message; long ones (status, cal, help) in the device's log.
+text:
+  - platform: template
+    name: "Command"
+    icon: mdi:console
+    mode: text
+    optimistic: true
+    set_action:
+      - lambda: id(arm).command(x);
 
 binary_sensor:
   - platform: template

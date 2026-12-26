@@ -1,5 +1,5 @@
-"""Desk arm simulator: builds the real firmware for the PC, runs it, and
-serves a 3D view at http://127.0.0.1:8765
+"""Desk arm simulator: builds the real arm code for the PC, runs it, and
+serves a 3D view with a virtual controller at http://127.0.0.1:8765
 
     python sim/run_sim.py              build if needed, start, open the browser
     python sim/run_sim.py --build      only build
@@ -21,6 +21,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SIM_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(SIM_DIR)
+CORE_DIR = os.path.join(ROOT, "esphome", "components", "desk_arm")
+# The arm code without its ESP32 and ESPHome parts.
+CORE = ["config", "kinematics", "motion", "robot", "console"]
 BUILD_DIR = os.path.join(SIM_DIR, "build")
 EXE = os.path.join(BUILD_DIR, "arm_sim.exe" if os.name == "nt" else "arm_sim")
 VIEWER = os.path.join(SIM_DIR, "viewer.html")
@@ -46,14 +49,13 @@ def find_gxx():
 
 
 def sources():
-    return (glob.glob(os.path.join(ROOT, "src", "*.cpp"))
-            + glob.glob(os.path.join(SIM_DIR, "host", "*.cpp")))
+    return [os.path.join(CORE_DIR, n + ".cpp") for n in CORE] + [os.path.join(SIM_DIR, "sim_main.cpp")]
 
 
 def needs_build():
     if not os.path.exists(EXE):
         return True
-    deps = sources() + glob.glob(os.path.join(ROOT, "src", "*.h")) + glob.glob(os.path.join(SIM_DIR, "shim", "*.h"))
+    deps = sources() + glob.glob(os.path.join(CORE_DIR, "*.h"))
     exe_time = os.path.getmtime(EXE)
     return any(os.path.getmtime(p) > exe_time for p in deps)
 
@@ -66,9 +68,7 @@ def build(force=False):
         print("ERROR: g++ not found. Install it with:\n  winget install BrechtSanders.WinLibs.POSIX.UCRT")
         return False
     os.makedirs(BUILD_DIR, exist_ok=True)
-    cmd = [gxx, "-std=gnu++17", "-O2", "-Wall",
-           "-I", os.path.join(SIM_DIR, "shim"), "-I", os.path.join(ROOT, "src"),
-           *sources(), "-o", EXE, "-static"]
+    cmd = [gxx, "-std=gnu++20", "-O2", "-Wall", "-I", CORE_DIR, *sources(), "-o", EXE, "-static"]
     if os.name == "nt":
         cmd.append("-lwinmm")
     print("Building simulator ...")
@@ -93,7 +93,7 @@ class Board:
         self.history = []  # recent serial lines for new browser tabs
 
     def start(self):
-        env = dict(os.environ, SIM_NVS_DIR=BUILD_DIR)
+        env = dict(os.environ, SIM_FLASH_DIR=BUILD_DIR)
         self.proc = subprocess.Popen([EXE], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      text=True, bufsize=1, env=env, cwd=BUILD_DIR)
         threading.Thread(target=self._pump, args=(self.proc,), daemon=True).start()
@@ -115,7 +115,8 @@ class Board:
         if proc and proc.poll() is None:
             proc.stdin.write(line.strip() + "\n")
             proc.stdin.flush()
-            self.broadcast("> " + line.strip())
+            if not line.startswith("#pad"):  # 20 a second would bury the log
+                self.broadcast("> " + line.strip())
 
     def _pump(self, proc):
         for line in proc.stdout:

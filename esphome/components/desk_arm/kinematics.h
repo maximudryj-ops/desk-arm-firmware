@@ -1,48 +1,53 @@
 #pragma once
-// Forward and inverse kinematics for the arm's first four joints
-// (yaw, shoulder, elbow, wrist pitch). Wrist roll and the gripper don't move
-// the grip point, so they are left alone.
+// Turns joint angles into a jaw position and back, and checks whether a pose
+// is safe. Plain maths: no ESPHome or hardware code.
 //
-// Coordinates in mm, origin on the desk under the yaw axis, +Z up, +X where
-// the arm leans at positive shoulder angles with yaw 0. The "grip point" is
-// the middle of the jaws (the point the simulator shows as "tip").
-//
-// Tool pitch is the angle of the claw above horizontal, in degrees:
-//   0 = level, pointing away from the base; -90 = straight down; 90 = up.
-//
-// No Arduino code in here, so the same file builds into the tests on a PC.
+// Positions are mm from the point on the table under the turret axis: +X
+// forward, +Y left, +Z up. The position is the middle of the jaws. Pitch is
+// the claw's angle above level: 0 = level, -90 = straight down, 90 = up.
 #include "config.h"
 
-struct ToolPose {
-  float x, y, z;  // grip point, mm
-  float pitch;    // claw angle above horizontal, deg
-};
+namespace deskarm {
 
-// Joint angles (deg) -> grip point and pitch. Uses q[0..3].
+struct ToolPose {
+  float x, y, z, pitch;
+};
 ToolPose forwardKin(const float q[NUM_JOINTS]);
 
-enum class IkStatus {
-  Ok,
-  OutOfReach,  // no arm shape puts the grip point there with that pitch
-  OutOfLimits, // shapes exist, but each needs a joint past its limits
+// The same thing seen in the arm's own vertical plane, which the base turns:
+// a = distance forward of the turret axis, z = height, phi = claw direction
+// from straight up (180 = down). The sticks move the claw in this plane.
+struct PlanePose {
+  float a, z, phi;
 };
+PlanePose planeKin(const float q[NUM_JOINTS]);
+// Fills shoulder, elbow and wrist pitch. False if the point is too far or too
+// close. Joint limits are not checked here.
+bool planeInverse(const PlanePose &p, float q[NUM_JOINTS]);
 
-struct JointRange {
-  float lo[4], hi[4];  // limits for yaw, shoulder, elbow, wrist pitch
+// Why a pose or a move is refused.
+enum class Problem {
+  None,
+  OutOfReach,         // no arm shape gets there at that pitch
+  JointLimit,         // a joint would pass its limit
+  FoldElbowWrist,     // elbow + wrist pitch too large
+  FoldShoulderElbow,  // shoulder + elbow too large
+  Table,              // part of the arm would touch the table
+  TooClose,           // a straight line would swing the arm round near the turret axis
 };
+const char *problemText(Problem p);
 
-// Grip point and pitch -> joint angles for yaw, shoulder, elbow, wrist pitch.
-// Of the up to four arm shapes that fit, it picks the one within the limits
-// that is closest to 'near' (pass the current angles so the arm doesn't flip).
-// On success writes q[0..3]; q[4] and q[5] are not touched.
-IkStatus inverseKin(const ToolPose& target, const JointRange& lim,
-                    const float near[NUM_JOINTS], float q[NUM_JOINTS]);
+// Height of the lowest moving part above the table, mm.
+float lowestPoint(const float q[NUM_JOINTS]);
 
-// Same, but the pitch is chosen too: the reachable pitch closest to
-// target.pitch, searched from -90 to 90 deg in 1 deg steps. Writes the pitch
-// used into *pitchUsed.
-IkStatus inverseKinAnyPitch(const ToolPose& target, const JointRange& lim,
-                            const float near[NUM_JOINTS], float q[NUM_JOINTS],
-                            float* pitchUsed);
+// Folding and table check. 'from' is where the arm is now: a pose that already
+// breaks a rule may be left, but not made worse.
+Problem checkPose(const float q[NUM_JOINTS], const float from[NUM_JOINTS]);
 
-const char* ikStatusText(IkStatus s);
+// Jaw position and pitch -> base, shoulder, elbow, wrist pitch. Picks the safe
+// answer closest to 'near', which also supplies wrist roll and grip.
+Problem inverseKin(const ToolPose &t, const Calibration &cal, const float near[NUM_JOINTS], float q[NUM_JOINTS]);
+// Same, using the possible pitch closest to t.pitch, which it updates.
+Problem inverseKinAnyPitch(ToolPose &t, const Calibration &cal, const float near[NUM_JOINTS], float q[NUM_JOINTS]);
+
+}  // namespace deskarm

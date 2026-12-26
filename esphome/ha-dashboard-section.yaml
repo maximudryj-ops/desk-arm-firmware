@@ -20,6 +20,12 @@ cards:
   - type: tile
     entity: binary_sensor.desk_arm_controller_connected
     name: Controller link
+  - type: tile
+    entity: sensor.desk_arm_jaw_position
+    name: Jaw position
+  - type: tile
+    entity: sensor.desk_arm_message
+    name: Message
   - type: horizontal-stack
     cards:
       - type: button
@@ -52,3 +58,4 @@ cards:
       - number.desk_arm_wrist_roll
       - number.desk_arm_claw
       - number.desk_arm_speed
+      - text.desk_arm_command
